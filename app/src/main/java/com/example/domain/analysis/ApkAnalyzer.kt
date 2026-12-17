@@ -1,5 +1,6 @@
 package com.example.domain.analysis
 
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -7,6 +8,7 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import com.example.core.security.InputSanitizer
 import com.example.domain.model.AnalysisResult
 import com.example.domain.model.AnalysisType
 import com.example.domain.model.ApkInspectionMetadata
@@ -15,12 +17,17 @@ import com.example.domain.model.ProcessingMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.InputStream
 import java.security.MessageDigest
 import java.util.UUID
 
 object ApkAnalyzer {
 
-    private const val MAX_APK_BYTES = 150L * 1024L * 1024L // 150 MB safety bound
+    internal const val MAX_APK_BYTES = 150L * 1024L * 1024L // 150 MB safety bound
+    internal const val MIN_APK_BYTES = 128L
+    private const val STALE_TEMP_AGE_MS = 60L * 60L * 1000L // 1 hour
+
+    private val zipLocalHeaderMagic = byteArrayOf(0x50, 0x4B, 0x03, 0x04)
 
     private val highRiskPermissionsMap = mapOf(
         "android.permission.BIND_ACCESSIBILITY_SERVICE" to "Can observe screen text and perform taps across apps.",
@@ -91,39 +98,39 @@ object ApkAnalyzer {
             "Unavailable"
         }
 
-        return extractMetadata(pm, pkgInfo, sha256 = "N/A (installed package)", installerSource = installer, sourceType = "INSTALLED_APP")
+        return extractMetadata(
+            pm = pm,
+            pkgInfo = pkgInfo,
+            sha256 = "N/A (installed package)",
+            installerSource = installer,
+            sourceType = "INSTALLED_APP"
+        )
     }
 
     suspend fun inspectApkUri(context: Context, uri: Uri): Result<ApkInspectionMetadata> = withContext(Dispatchers.IO) {
+        if (uri.scheme != ContentResolver.SCHEME_CONTENT) {
+            return@withContext Result.failure(
+                IllegalArgumentException("Unsupported file source. Select an APK through the Android document picker.")
+            )
+        }
+
         var tempFile: File? = null
         try {
             val cr = context.contentResolver
             val tempDir = File(context.cacheDir, "apk_inspect").apply { mkdirs() }
+            cleanupStaleTempFiles(tempDir)
             tempFile = File.createTempFile("inspect_", ".apk", tempDir)
 
-            var totalBytes = 0L
-            val digest = MessageDigest.getInstance("SHA-256")
-            cr.openInputStream(uri)?.use { input ->
-                tempFile.outputStream().use { output ->
-                    val buffer = ByteArray(16 * 1024)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        totalBytes += read
-                        if (totalBytes > MAX_APK_BYTES) {
-                            return@withContext Result.failure(IllegalArgumentException("APK file exceeds 150 MB inspection limit."))
-                        }
-                        digest.update(buffer, 0, read)
-                        output.write(buffer, 0, read)
-                    }
-                }
-            } ?: return@withContext Result.failure(IllegalArgumentException("Unable to read selected APK file."))
+            val copyResult = cr.openInputStream(uri)?.use { input ->
+                copyAndValidateApkStream(input, tempFile, MAX_APK_BYTES)
+            } ?: return@withContext Result.failure(
+                IllegalArgumentException("Unable to read selected APK file.")
+            )
 
-            if (totalBytes < 128) {
-                return@withContext Result.failure(IllegalArgumentException("Selected file is too small to be a valid APK."))
+            val (_, sha256) = copyResult.getOrElse { err ->
+                return@withContext Result.failure(err)
             }
 
-            val sha256 = digest.digest().joinToString("") { "%02x".format(it) }
             val pm = context.packageManager
             val flags = PackageManager.GET_PERMISSIONS or
                 PackageManager.GET_ACTIVITIES or
@@ -136,7 +143,9 @@ object ApkAnalyzer {
             } else {
                 @Suppress("DEPRECATION")
                 pm.getPackageArchiveInfo(tempFile.absolutePath, flags)
-            } ?: return@withContext Result.failure(IllegalArgumentException("Unsupported or corrupted APK archive."))
+            } ?: return@withContext Result.failure(
+                IllegalArgumentException("Unsupported or corrupted APK archive.")
+            )
 
             pkgInfo.applicationInfo?.apply {
                 sourceDir = tempFile.absolutePath
@@ -161,6 +170,65 @@ object ApkAnalyzer {
         }
     }
 
+    internal fun copyAndValidateApkStream(
+        input: InputStream,
+        destFile: File,
+        maxBytes: Long = MAX_APK_BYTES
+    ): Result<Pair<Long, String>> {
+        val digest = MessageDigest.getInstance("SHA-256")
+        var totalBytes = 0L
+        var checkedMagic = false
+
+        destFile.outputStream().use { output ->
+            val buffer = ByteArray(16 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+
+                if (!checkedMagic) {
+                    if (read < zipLocalHeaderMagic.size ||
+                        buffer[0] != zipLocalHeaderMagic[0] ||
+                        buffer[1] != zipLocalHeaderMagic[1] ||
+                        buffer[2] != zipLocalHeaderMagic[2] ||
+                        buffer[3] != zipLocalHeaderMagic[3]
+                    ) {
+                        return Result.failure(
+                            IllegalArgumentException("Selected file does not have a valid ZIP/APK archive header.")
+                        )
+                    }
+                    checkedMagic = true
+                }
+
+                totalBytes += read
+                if (totalBytes > maxBytes) {
+                    return Result.failure(
+                        IllegalArgumentException("APK file exceeds inspection size limit.")
+                    )
+                }
+                digest.update(buffer, 0, read)
+                output.write(buffer, 0, read)
+            }
+        }
+
+        if (totalBytes == 0L || totalBytes < MIN_APK_BYTES) {
+            return Result.failure(
+                IllegalArgumentException("Selected file is empty or too small to be a valid APK.")
+            )
+        }
+
+        val sha256 = digest.digest().joinToString("") { "%02x".format(it) }
+        return Result.success(totalBytes to sha256)
+    }
+
+    internal fun cleanupStaleTempFiles(tempDir: File, nowMs: Long = System.currentTimeMillis()) {
+        if (!tempDir.exists() || !tempDir.isDirectory) return
+        tempDir.listFiles()?.forEach { child ->
+            if (nowMs - child.lastModified() > STALE_TEMP_AGE_MS) {
+                runCatching { child.delete() }
+            }
+        }
+    }
+
     private fun extractMetadata(
         pm: PackageManager,
         pkgInfo: PackageInfo,
@@ -169,10 +237,14 @@ object ApkAnalyzer {
         sourceType: String
     ): ApkInspectionMetadata {
         val appInfo = pkgInfo.applicationInfo
+        val safePkg = InputSanitizer.sanitizeInput(pkgInfo.packageName, 160)
         val appLabel = try {
-            appInfo?.loadLabel(pm)?.toString().orEmpty().ifBlank { pkgInfo.packageName }
+            InputSanitizer.sanitizeInput(
+                appInfo?.loadLabel(pm)?.toString().orEmpty(),
+                120
+            ).ifBlank { safePkg }
         } catch (_: Exception) {
-            pkgInfo.packageName
+            safePkg
         }
 
         val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -182,7 +254,7 @@ object ApkAnalyzer {
             pkgInfo.versionCode.toLong()
         }
 
-        val requested = pkgInfo.requestedPermissions?.toList().orEmpty()
+        val requested = pkgInfo.requestedPermissions?.map { InputSanitizer.sanitizeInput(it, 160) }.orEmpty()
         val reqFlags = pkgInfo.requestedPermissionsFlags
         val granted = if (reqFlags != null && sourceType == "INSTALLED_APP") {
             requested.filterIndexed { index, _ ->
@@ -208,13 +280,13 @@ object ApkAnalyzer {
 
         return ApkInspectionMetadata(
             appName = appLabel,
-            packageName = pkgInfo.packageName,
-            versionName = pkgInfo.versionName ?: "Unknown",
+            packageName = safePkg,
+            versionName = InputSanitizer.sanitizeInput(pkgInfo.versionName ?: "Unknown", 64),
             versionCode = versionCode,
             targetSdk = appInfo?.targetSdkVersion ?: 0,
-            minSdk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) appInfo?.minSdkVersion ?: 0 else 0,
+            minSdk = appInfo?.minSdkVersion ?: 0,
             sha256 = sha256,
-            installerSource = installerSource,
+            installerSource = InputSanitizer.sanitizeInput(installerSource, 120),
             isDebuggable = isDebuggable,
             exportedComponentsCount = exportedCount,
             requestedPermissions = requested,
@@ -233,7 +305,10 @@ object ApkAnalyzer {
         val categories = mutableListOf<String>()
         var riskScore = 0
 
-        observed.add("App: ${meta.appName} (${meta.packageName}), version ${meta.versionName} (${meta.versionCode}).")
+        val safeAppName = InputSanitizer.sanitizeInput(meta.appName, 80)
+        val safePkg = InputSanitizer.sanitizeInput(meta.packageName, 120)
+
+        observed.add("App: $safeAppName ($safePkg), version ${meta.versionName} (${meta.versionCode}).")
         observed.add("Target SDK: ${meta.targetSdk}, Installer source: ${meta.installerSource}.")
 
         if (meta.sourceType == "APK_FILE") {
@@ -311,7 +386,7 @@ object ApkAnalyzer {
         return AnalysisResult(
             analysisId = id,
             contentType = AnalysisType.APPLICATION_APK,
-            sanitizedTitle = "${meta.appName} (${meta.packageName})",
+            sanitizedTitle = "$safeAppName ($safePkg)",
             assessment = assessment,
             threatCategories = categories.distinct(),
             summary = when (assessment) {
@@ -330,7 +405,7 @@ object ApkAnalyzer {
                 add("Install banking and utility apps only from the official Google Play Store.")
             },
             verificationSteps = listOf(
-                "Check the package name (${meta.packageName}) against the official developer listed on Google Play.",
+                "Check the package name ($safePkg) against the official developer listed on Google Play.",
                 "Review granted permissions in Android Settings > Apps > Permissions."
             ),
             limitations = listOf(
@@ -339,7 +414,7 @@ object ApkAnalyzer {
             ),
             evidenceSources = listOf("Android PackageManager local metadata inspector"),
             extractedArtifacts = listOf(
-                "Package: ${meta.packageName}",
+                "Package: $safePkg",
                 "Target SDK: ${meta.targetSdk}",
                 "Signing: ${meta.signingInfoSummary}",
                 "SHA-256: ${meta.sha256}"

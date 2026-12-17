@@ -22,7 +22,9 @@ data class AnalysisRecordEntity(
     val technicalDetails: String,
     val processingMode: String,
     val analysisTimestamp: Long,
-    val isSaved: Boolean
+    val isSaved: Boolean,
+    val syncStatus: String = "LOCAL_ONLY",
+    val updatedAt: Long = analysisTimestamp
 )
 
 @Entity(tableName = "trusted_contacts")

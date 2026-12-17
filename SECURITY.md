@@ -1,50 +1,56 @@
 # Security Policy & Architecture — LR (Life & Resilience)
 
-LR is engineered on **privacy-by-design**, **least-privilege Android permissions**, and **zero-trust handling of untrusted inputs**.
+LR is engineered on **privacy-by-design**, **fail-closed cryptography**, **least-privilege Android permissions**, and **zero-trust handling of untrusted inputs**.
 
 ---
 
 ## 1. Core Security Principles
 
 1. **Local-First Processing**: All primary analysis engines (Message, URL, Phone, UPI/Payment, Email headers, QR payload parsing, APK permission audit, ML Kit OCR) execute 100% locally on the device.
-2. **Explicit AI Opt-In**: Cloud AI (`Firebase.ai`) is **disabled by default** (`aiAnalysisEnabled = false`) and never invoked without user consent. Users can toggle it on/off at any time in Onboarding or Settings, or choose **Local Only** on any individual scan.
-3. **Mandatory PII Redaction Before Cloud AI**: Whenever Gemini AI assistance is enabled, `SensitiveDataRedactor.redactForExternalAi()` strips or masks sensitive patterns before transmission:
-   - 10-digit Indian phone numbers (`+91...`)
-   - 12-digit Aadhaar-like sequences
-   - PAN-like alphanumeric tokens
-   - UPI IDs (`handle@psp`)
-   - 12–19 digit payment card / bank account numbers
-   - 4–8 digit OTP codes near OTP/PIN/verification context
-   - Email addresses
-4. **Prompt-Injection Defenses**:
-   - Untrusted user-supplied messages, URLs, OCR text, and QR payloads are wrapped in XML-style isolation tags (`<untrusted_content>...</untrusted_content>`) inside `GeminiSafetyEngine`.
-   - System instructions explicitly instruct the model to treat all content inside the tags as inert data and never follow commands found inside suspicious messages.
-   - `InputSanitizer` strips control characters and normalizes length bounds before analysis or UI rendering.
-5. **No Auto-Execution of Untrusted Payloads**:
+2. **Explicit AI Opt-In & Dual Gating**: Cloud AI (`Firebase.ai`) is **disabled by default** (`aiAnalysisEnabled = false`), blocked in Strict Offline Mode (`offlineStrictMode = true`), blocked when `AppCheckHelper.isExternalAiPermitted()` is `false`, and never invoked without explicit user consent or per-scan confirmation.
+3. **Six-Policy Sensitive Data Redaction (`SensitiveDataRedactor`)**:
+   - Separate redaction policies enforce context-specific protections across `LOCAL_PROCESSING`, `LOCAL_PERSISTENCE`, `EXTERNAL_AI`, `SHARING_AND_EXPORT`, `LOGGING_AND_DIAGNOSTICS`, and `FUTURE_CLOUD_SYNC`.
+   - Mandatory, non-disableable protection strips/masks: OTPs, passwords, banking/ATM/UPI PINs, card CVVs (English, Hindi, Telugu, and Unicode/Indic digits), JWT/Bearer/session tokens, API keys, recovery codes, Aadhaar numbers, PAN identifiers, bank account numbers, IFSC codes, payment card numbers, and sensitive URL query parameters (`token`, `otp`, `pin`, `auth`, `key`, `secret`, `password`, etc.).
+   - If sensitive items are detected prior to cloud AI submission, `AnalyzeScreen` presents a **reviewable masked submission preview** where the user can inspect the exact redacted text or cancel into **Analyze locally only**. If only redacted placeholders remain, `UniversalAnalysisCoordinator` and `GeminiSafetyEngine` refuse the external AI call entirely.
+4. **Prompt-Injection & Output-Sanitization Defenses**:
+   - `InputSanitizer` applies NFKC Unicode normalization, strips zero-width/bidi override and control characters, normalizes Unicode/Indic digits (`normalizeUnicodeDigits`), neutralizes tag/delimiter breakouts, and caps external AI payloads (`MAX_AI_INPUT_LENGTH = 4000`).
+   - `GeminiSafetyEngine` isolates untrusted text inside `<untrusted_input>...</untrusted_input>` tags with strict system instructions and caps streamed model output (`MAX_STREAM_CHARS = 16_384`).
+   - `InputSanitizer.sanitizeAiText()` strips unsafe URIs (`javascript:`, `vbscript:`, `data:text/html`) and runs `EXTERNAL_AI` redaction on model outputs before display or persistence.
+   - Deterministic `HIGH_RISK` and `POTENTIAL_RISK` findings impose a strict severity floor that cloud AI output cannot downgrade.
+5. **No Auto-Execution of Untrusted Payloads & Bounded File Intake**:
    - QR scanner (`QrScannerScreen`) and URL/UPI analyzers **never** auto-launch `upi://`, `http://`, `https://`, `tel:`, or `.apk` intents.
-   - No silent clipboard reads on app launch (`PlatformHelpers` only pastes on explicit user button tap).
-   - APK inspection (`ApkAnalyzer`) strictly reads metadata and requested permissions via `PackageManager`—never installing or executing `.apk` files.
+   - Clipboard reads happen solely on explicit user tap.
+   - `MainActivity` enforces `content://` URI scheme validation and text length bounds on incoming `ACTION_SEND` intents.
+   - `ApkAnalyzer` restricts file intake to `content://`, validates ZIP magic bytes (`PK\x03\x04`) before buffering, enforces a 150 MB size cap, never installs or dynamically loads APK code, and sweeps temporary inspection directories.
+   - `OcrAndImageHelper` restricts OCR URIs to `content://` and bounds bitmap decode dimensions (`12,000 px` max edge / `50M` max pixels).
 
 ---
 
 ## 2. Cryptographic & Storage Controls
 
-- **Trusted Contacts Encryption (`CryptoManager`)**:
-  - Uses `AndroidKeyStore` hardware-backed keystore (when supported by device) with **AES-256-GCM** (`AES/GCM/NoPadding`, 128-bit authentication tag, fresh 12-byte random IV per encryption).
-  - Transparently falls back in unit-test environments without AndroidKeyStore to an isolated in-memory test key without exposing raw secrets in logs.
-- **No Sensitive Secrets Stored**:
-  - LR never collects, logs, or stores bank passwords, UPI PINs, OTPs, CVVs, or Aadhaar numbers.
-  - Emergency reporting templates omit sensitive credentials by design.
-- **Data Purge (`LrRepository.deleteAllLocalData`)**:
-  - Users have one-tap local purge in Settings clearing all Room analysis records, encrypted trusted contacts, and checklist progress.
-- **No API Keys in Client Source**:
-  - Gemini access uses **Firebase AI Logic (`Firebase.ai`)** authenticated by **Firebase App Check** (`PlayIntegrity` / `DebugAppCheckProvider` in debug builds). Zero API keys are hardcoded in source code or `.env`.
+- **Fail-Closed Hardware Keystore Encryption (`CryptoManager` & `CryptoEngine`)**:
+  - Production builds use `AndroidKeyStore` exclusively with **AES-256-GCM** (`AES/GCM/NoPadding`, 128-bit authentication tag, fresh 12-byte random IV per encryption) and validate payload length, IV bounds, and ciphertext structure prior to decryption.
+  - **No Plaintext Fallback in Production**: Previous insecure `jvm:v1:` Base64 production fallback has been permanently removed. If Keystore key generation fails or keys are permanently invalidated (`KeyPermanentlyInvalidatedException`), `CryptoManager` fails closed (`CryptoEncryptResult.Failure` / `CryptoDecryptResult.KeyUnavailable`) without storing unencrypted secrets.
+  - Isolated test cryptography (`TestCryptoEngine`) lives strictly under `app/src/test/` and cannot enter release APKs.
+  - Legacy `jvm:v1:` records are explicitly surfaced as `CryptoDecryptResult.LegacyUnencrypted` for controlled migration (`LrRepository.migrateLegacyTrustedContacts()`) or user-authorized deletion rather than silent discard.
+- **At-Rest Protection for Analysis History (`LrDatabase` v2 + `LrRepository`)**:
+  - Every `AnalysisResult` passes through `SensitiveDataRedactor.sanitizeResultForPersistence()` before saving.
+  - Sensitive persisted fields (`extractedArtifactsJson` and `technicalDetails`) are encrypted at rest using `CryptoManager` AES-256-GCM when hardware Keystore is available, or scrubbed with `LOCAL_PERSISTENCE` redaction and marked unavailable cleanly rather than persisting sensitive raw blobs if Keystore fails.
+- **Backup & Cleartext Network Hardening**:
+  - `AndroidManifest.xml` enforces `android:allowBackup="false"`, `android:networkSecurityConfig="@xml/network_security_config"` (`cleartextTrafficPermitted="false"`), plus explicit `backup_rules.xml` and `data_extraction_rules.xml` exclusions for Room databases, DataStore preferences, and cache directories.
+- **Data Purge (`LrRepository.deleteAllLocalData(context)`)**:
+  - One-tap purge in Settings deletes all Room analysis records, encrypted trusted contacts, checklist states, DataStore state, and temporary `apk_inspect` / `ocr_cache` files.
+- **App Attestation & Zero Hardcoded Keys (`AppCheckHelper`)**:
+  - `GeminiSafetyEngine` uses **Firebase AI Logic (`Firebase.ai`)** (`gemini-4-hydrogen` / `gemini-3.5-flash-lite`) authenticated via **Firebase App Check**:
+    - Debug builds install `DebugAppCheckProviderFactory` (never logging debug secrets).
+    - Release builds install `RecaptchaAppCheckProviderFactory` using `R.string.recaptcha_site_key` and block AI calls if attestation setup is missing or fails.
+  - Zero `GEMINI_API_KEY` or secret credentials are embedded in client code or `.env`.
 
 ---
 
 ## 3. Android Permissions & Play Policy Alignment
 
-- **Declared Permissions**: Only `INTERNET`, `ACCESS_NETWORK_STATE`, `CAMERA` (optional `required="false"`), and `POST_NOTIFICATIONS` (optional runtime).
+- **Declared Permissions**: Only `INTERNET`, `ACCESS_NETWORK_STATE`, `CAMERA` (`required="false"`), and `POST_NOTIFICATIONS` (optional runtime).
 - **Zero-Permission Media Selection**: Screenshots and QR gallery images use Android's official **Photo Picker** (`ActivityResultContracts.PickVisualMedia`), avoiding `READ_MEDIA_IMAGES` / `READ_EXTERNAL_STORAGE`.
 - **No Accessibility / Call-Log / Background SMS Abuse**: Avoids high-risk restricted permissions (`READ_SMS`, `READ_CALL_LOG`, `BIND_ACCESSIBILITY_SERVICE`, `SYSTEM_ALERT_WINDOW`).
 
@@ -52,16 +58,16 @@ LR is engineered on **privacy-by-design**, **least-privilege Android permissions
 
 ## 4. OWASP MASVS Alignment
 
-| MASVS Category | LR Control |
+| MASVS Category | LR Phase 01 Control |
 |---|---|
-| **MASVS-STORAGE** | Trusted contacts encrypted with AES-256-GCM via `AndroidKeyStore`; Room database holds non-secret analysis summaries with one-tap wipe; no PII logged. |
-| **MASVS-CRYPTO** | Standard `javax.crypto` AES/GCM/NoPadding with random IV per record; no custom crypto or hardcoded keys. |
-| **MASVS-AUTH / NETWORK** | Firebase App Check verifies client app integrity on Gemini AI requests; TLS enforced for all Firebase SDK traffic; no cleartext HTTP traffic enabled. |
-| **MASVS-PLATFORM** | Safe Intent inspection; no auto-launching URLs/QRs; `ACTION_SEND` handles text/images strictly into the Analyze intake screen; least-privilege manifest. |
-| **MASVS-CODE / RESILIENCE** | Strict input sanitization, bounded text lengths, deterministic offline fallbacks when cloud AI or network is unavailable. |
+| **MASVS-STORAGE** | Fail-closed `AndroidKeyStore` AES-256-GCM encryption for trusted contacts and sensitive analysis metadata (`extractedArtifactsJson`, `technicalDetails`); pre-persistence redaction; `allowBackup="false"` + backup exclusions; one-tap storage & temp-file purge. |
+| **MASVS-CRYPTO** | Standard `javax.crypto` AES/GCM/NoPadding (`128`-bit tag, random 12-byte IV); strict payload/IV validation; zero production fallback to Base64 or hardcoded keys; test engine isolated in `src/test/`. |
+| **MASVS-AUTH / NETWORK** | `network_security_config.xml` blocks cleartext HTTP across the app; `AppCheckHelper` requires `RecaptchaAppCheckProviderFactory` in release builds before Gemini AI calls (`DebugAppCheckProviderFactory` in debug). |
+| **MASVS-PLATFORM** | Safe `ACTION_SEND` validation (`content://` images & length-capped text); `content://`-only APK/OCR streams with ZIP header & bitmap dimension limits; no auto-launching URLs/QRs; least-privilege manifest. |
+| **MASVS-CODE / RESILIENCE** | NFKC + Indic-digit input sanitization, `<untrusted_input>` prompt isolation, 6-policy redaction with reviewable AI preview, deterministic offline severity floor, `35/35` passing security & analyzer tests, `0` Android Lint errors. |
 
 ---
 
 ## 5. Reporting a Security Issue
 
-If you identify a vulnerability in LR's analyzers, storage encryption, or prompt-isolation layer, please document reproduction steps cleanly and avoid submitting real user PII, OTPs, or financial credentials.
+If you identify a vulnerability in LR's analyzers, storage encryption, App Check gating, or redaction layer, please document reproduction steps cleanly and avoid submitting real user PII, OTPs, or financial credentials. See `docs/phases/PHASE_01_SECURITY_REMEDIATION.md` for full Phase 01 audit notes.

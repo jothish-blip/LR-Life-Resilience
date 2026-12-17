@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.ContentResolver
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -12,6 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.example.core.navigation.LrAppRoot
+import com.example.core.security.InputSanitizer
 import com.example.core.security.configureAppCheck
 import com.example.features.common.LrMainViewModel
 
@@ -24,7 +26,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // STEP 1: Configure Firebase App Check with launch intent before UI or ViewModels
+        // STEP 1: Configure Firebase App Check with launch intent before UI or ViewModels.
         configureAppCheck(this, intent)
 
         enableEdgeToEdge()
@@ -53,7 +55,11 @@ class MainActivity : ComponentActivity() {
         if (intent?.action != Intent.ACTION_SEND) return
         val type = intent.type.orEmpty()
         if (type.startsWith("text/")) {
-            sharedTextState = intent.getStringExtra(Intent.EXTRA_TEXT)
+            val raw = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+            val sanitized = InputSanitizer.sanitizeInput(raw, InputSanitizer.MAX_TEXT_LENGTH)
+            if (sanitized.isNotBlank()) {
+                sharedTextState = sanitized
+            }
         } else if (type.startsWith("image/")) {
             @Suppress("DEPRECATION")
             val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -61,7 +67,9 @@ class MainActivity : ComponentActivity() {
             } else {
                 intent.getParcelableExtra(Intent.EXTRA_STREAM)
             }
-            sharedImageUriState = uri
+            if (uri?.scheme == ContentResolver.SCHEME_CONTENT) {
+                sharedImageUriState = uri
+            }
         }
     }
 }

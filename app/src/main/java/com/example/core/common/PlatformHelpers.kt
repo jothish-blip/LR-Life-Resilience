@@ -9,7 +9,10 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
+import androidx.core.net.toUri
 import com.example.core.localization.AppLanguage
+import com.example.core.security.SanitizationPolicy
+import com.example.core.security.SensitiveDataRedactor
 import com.example.domain.model.AnalysisResult
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -57,40 +60,57 @@ object ShareHelper {
     }
 
     fun shareSanitizedText(context: Context, title: String, content: String) {
+        val safeTitle = SensitiveDataRedactor.redactForPolicy(
+            input = title,
+            policy = SanitizationPolicy.SHARING_AND_EXPORT,
+            maskContactIdentifiers = true
+        ).sanitizedText
+        val safeContent = SensitiveDataRedactor.redactForPolicy(
+            input = content,
+            policy = SanitizationPolicy.SHARING_AND_EXPORT,
+            maskContactIdentifiers = true
+        ).sanitizedText
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, title)
-            putExtra(Intent.EXTRA_TEXT, content)
+            putExtra(Intent.EXTRA_SUBJECT, safeTitle)
+            putExtra(Intent.EXTRA_TEXT, safeContent)
         }
-        val chooser = Intent.createChooser(intent, title).apply {
+        val chooser = Intent.createChooser(intent, safeTitle).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(chooser)
     }
 
     fun formatSanitizedResultForShare(result: AnalysisResult): String {
+        fun cleanForShare(raw: String): String = SensitiveDataRedactor.redactForPolicy(
+            input = raw,
+            policy = SanitizationPolicy.SHARING_AND_EXPORT,
+            maskContactIdentifiers = true
+        ).sanitizedText
+
         val dateStr = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.ENGLISH)
             .format(Date(result.analysisTimestamp))
         return buildString {
             appendLine("LR — Life & Resilience Safety Summary")
             appendLine("Date: $dateStr")
+            appendLine("Item: ${cleanForShare(result.sanitizedTitle)}")
             appendLine("Type: ${result.contentType.name.replace('_', ' ')}")
             appendLine("Assessment: ${result.assessment.name.replace('_', ' ')}")
             if (result.threatCategories.isNotEmpty()) {
-                appendLine("Potential Threat: ${result.threatCategories.joinToString(", ")}")
+                appendLine("Potential Threat: ${result.threatCategories.joinToString(", ") { cleanForShare(it) }}")
             }
             appendLine()
-            appendLine("Summary: ${result.summary}")
+            appendLine("Summary: ${cleanForShare(result.summary)}")
             if (result.observedIndicators.isNotEmpty()) {
                 appendLine()
                 appendLine("Observed Indicators:")
-                result.observedIndicators.forEach { appendLine("- $it") }
+                result.observedIndicators.forEach { appendLine("- ${cleanForShare(it)}") }
             }
             if (result.recommendedActions.isNotEmpty()) {
                 appendLine()
                 appendLine("Recommended Actions:")
                 result.recommendedActions.forEachIndexed { idx, action ->
-                    appendLine("${idx + 1}. $action")
+                    appendLine("${idx + 1}. ${cleanForShare(action)}")
                 }
             }
             appendLine()
@@ -100,7 +120,7 @@ object ShareHelper {
 
     fun openOfficialUrl(context: Context, url: String) {
         try {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            val intent = Intent(Intent.ACTION_VIEW, url.toUri()).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
@@ -111,7 +131,7 @@ object ShareHelper {
 
     fun dialHelpline(context: Context, number: String) {
         try {
-            val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$number")).apply {
+            val intent = Intent(Intent.ACTION_DIAL, "tel:$number".toUri()).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)

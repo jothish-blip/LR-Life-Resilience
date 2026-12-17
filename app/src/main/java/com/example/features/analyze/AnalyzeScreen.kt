@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -29,12 +30,16 @@ import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.ImageSearch
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -60,6 +65,7 @@ import com.example.core.design.LrSecondaryButton
 import com.example.core.design.LrTextInput
 import com.example.core.design.LrTopBar
 import com.example.core.localization.LrStrings
+import com.example.core.security.SanitizationPolicy
 import com.example.core.security.SensitiveDataRedactor
 import com.example.data.local.UserPreferences
 import com.example.domain.analysis.ContentTypeDetector
@@ -82,7 +88,7 @@ fun AnalyzeScreen(
     onClearOcr: () -> Unit,
     onOpenQrScanner: () -> Unit,
     onOpenApkInspector: () -> Unit,
-    onRunAnalysis: (AnalysisType?, String, String, String, String, (AnalysisResult) -> Unit) -> Unit,
+    onRunAnalysis: (AnalysisType?, String, String, String, String, Boolean, (AnalysisResult) -> Unit) -> Unit,
     onCancelAnalysis: () -> Unit,
     onGrantAiConsent: (Boolean) -> Unit,
     onNavigateToResult: (AnalysisResult) -> Unit
@@ -104,6 +110,7 @@ fun AnalyzeScreen(
     var showAiConsentDialog by rememberSaveable { mutableStateOf(false) }
     var showSensitiveWarningDialog by rememberSaveable { mutableStateOf(false) }
     var detectedSensitiveLabels by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+    var reviewableSanitizedPreview by rememberSaveable { mutableStateOf("") }
 
     LaunchedEffect(ocrResult) {
         if (ocrResult != null && ocrResult.errorMessage == null) {
@@ -129,13 +136,14 @@ fun AnalyzeScreen(
 
     val effectiveDetectedType = selectedType ?: ContentTypeDetector.detect(primaryInput)
 
-    fun executeAnalysisNow() {
+    fun executeAnalysisNow(forceLocalOnly: Boolean = false) {
         onRunAnalysis(
             selectedType,
             primaryInput,
             secondaryInput,
             headersInput,
-            reviewedOcrText
+            reviewedOcrText,
+            forceLocalOnly
         ) { result ->
             onNavigateToResult(result)
         }
@@ -147,33 +155,107 @@ fun AnalyzeScreen(
             validationError = "Please paste, type, or extract content before running an analysis."
             return
         }
-        val sensitive = SensitiveDataRedactor.inspectSensitiveDataTypes("$primaryInput\n$secondaryInput\n$reviewedOcrText")
-        if (sensitive.isNotEmpty() && preferences.aiAssistedAnalysis && preferences.externalAiConsentGranted) {
-            detectedSensitiveLabels = sensitive
+        val combinedRaw = listOf(primaryInput, secondaryInput, reviewedOcrText, headersInput)
+            .filter { it.isNotBlank() }
+            .joinToString("\n")
+        val aiPreview = SensitiveDataRedactor.redactForPolicy(
+            input = combinedRaw,
+            policy = SanitizationPolicy.EXTERNAL_AI,
+            maskContactIdentifiers = true
+        )
+        val willUseExternalAi = !preferences.localOnlyProcessing &&
+            preferences.aiAssistedAnalysis &&
+            preferences.externalAiConsentGranted &&
+            !isOffline
+
+        if (aiPreview.hadSensitiveData && willUseExternalAi) {
+            detectedSensitiveLabels = aiPreview.detectedTypes
+            reviewableSanitizedPreview = aiPreview.sanitizedText.take(600)
             showSensitiveWarningDialog = true
             return
         }
-        executeAnalysisNow()
+        executeAnalysisNow(forceLocalOnly = false)
     }
 
     if (showSensitiveWarningDialog) {
-        LrConfirmDialog(
-            title = "Sensitive information detected",
-            message = "LR detected potential ${detectedSensitiveLabels.joinToString(", ")}. Sensitive details will be masked before external AI analysis. Continue?",
-            confirmText = "Mask & analyze",
-            dismissText = "Cancel",
-            onConfirm = {
-                showSensitiveWarningDialog = false
-                executeAnalysisNow()
+        AlertDialog(
+            onDismissRequest = { showSensitiveWarningDialog = false },
+            containerColor = colors.elevatedSurface,
+            titleContentColor = colors.primaryText,
+            textContentColor = colors.secondaryText,
+            shape = RoundedCornerShape(10.dp),
+            title = { Text("Review sanitized AI submission", style = MaterialTheme.typography.titleLarge) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Detected: ${detectedSensitiveLabels.joinToString(", ")}. Choose to send the masked preview below to Gemini AI, or keep this check strictly on device.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.secondaryText
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = colors.secondaryBackground,
+                        border = BorderStroke(1.dp, colors.border),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 180.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .verticalScroll(rememberScrollState())
+                                .padding(10.dp)
+                        ) {
+                            Text(
+                                text = reviewableSanitizedPreview.ifBlank { "[Empty after masking]" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.primaryText
+                            )
+                        }
+                    }
+                    LrSecondaryButton(
+                        text = "Analyze locally only",
+                        onClick = {
+                            showSensitiveWarningDialog = false
+                            executeAnalysisNow(forceLocalOnly = true)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = "sensitive_dialog_local_only_button"
+                    )
+                }
             },
-            onDismiss = { showSensitiveWarningDialog = false }
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showSensitiveWarningDialog = false
+                        executeAnalysisNow(forceLocalOnly = false)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.primaryButton,
+                        contentColor = colors.primaryButtonText
+                    ),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("sensitive_dialog_send_masked_button")
+                ) {
+                    Text("Send masked text", style = MaterialTheme.typography.labelLarge)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showSensitiveWarningDialog = false },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text("Cancel", style = MaterialTheme.typography.labelLarge, color = colors.primaryText)
+                }
+            }
         )
     }
 
     if (showAiConsentDialog) {
         LrConfirmDialog(
             title = "External AI analysis consent",
-            message = "If you enable AI-assisted review, sanitized text (with OTPs, Aadhaar, card numbers, and phone numbers masked) is sent securely to Gemini via Firebase AI Logic. You can switch back to Local-only anytime in Settings.",
+            message = "If you enable AI-assisted review, sanitized text (with OTPs, PINs, passwords, tokens, Aadhaar, card numbers, emails, UPI IDs, and phone numbers masked) is sent securely to Gemini via Firebase AI Logic. You can switch back to Local-only anytime in Settings.",
             confirmText = "Enable AI assistance",
             dismissText = "Keep local only",
             onConfirm = {
@@ -253,7 +335,6 @@ fun AnalyzeScreen(
                     }
                 }
 
-                // Specialized quick-launchers for QR, APK, Screenshot
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -286,7 +367,6 @@ fun AnalyzeScreen(
                     testTag = "analyze_pick_image_button"
                 )
 
-                // Prominent UPI sending-vs-receiving notice when Payment mode is active
                 if (effectiveDetectedType == AnalysisType.PAYMENT_UPI) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
@@ -310,7 +390,6 @@ fun AnalyzeScreen(
                     }
                 }
 
-                // Dynamic inputs based on selected type
                 when (selectedType) {
                     AnalysisType.CALL_NUMBER -> {
                         LrTextInput(
@@ -411,7 +490,6 @@ fun AnalyzeScreen(
                     }
                 }
 
-                // User-initiated Paste & Clear actions
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -446,7 +524,6 @@ fun AnalyzeScreen(
                     )
                 }
 
-                // OCR preview & error
                 if (isOcrLoading) {
                     LrLoadingState(message = "Reading text and QR codes on-device…")
                 } else if (ocrResult != null) {
@@ -467,6 +544,10 @@ fun AnalyzeScreen(
                             )
                         }
                         if (ocrResult.qrPayloads.isNotEmpty()) {
+                            val safeQr = SensitiveDataRedactor.redactForPolicy(
+                                input = ocrResult.qrPayloads.first(),
+                                policy = SanitizationPolicy.LOCAL_PERSISTENCE
+                            ).sanitizedText
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
                                 color = colors.secondaryBackground,
@@ -481,7 +562,7 @@ fun AnalyzeScreen(
                                     )
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(
-                                        text = ocrResult.qrPayloads.first(),
+                                        text = safeQr,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.secondaryText
                                     )
@@ -491,7 +572,6 @@ fun AnalyzeScreen(
                     }
                 }
 
-                // AI status / consent prompt
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = colors.secondaryBackground,
@@ -513,7 +593,7 @@ fun AnalyzeScreen(
                                 text = when {
                                     preferences.localOnlyProcessing -> "Local-only mode active."
                                     preferences.aiAssistedAnalysis && preferences.externalAiConsentGranted ->
-                                        "Hybrid mode: Local checks + Gemini AI safety analysis."
+                                        "Hybrid mode: Local checks + Gemini AI safety analysis (masked before sending)."
                                     else -> "Running local safety checks. Optional AI explanation requires consent."
                                 },
                                 style = MaterialTheme.typography.bodySmall,

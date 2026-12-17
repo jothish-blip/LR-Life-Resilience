@@ -16,4 +16,8 @@
 local.properties
 .env
 debug.keystore
+*.jks
+*.keystore
+*service-account*.json
+*firebase-adminsdk*.json
 .android-preview/

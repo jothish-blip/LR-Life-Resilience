@@ -235,9 +235,9 @@ fun ActivityScreen(
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            listOf("ALL" to "All types") + AnalysisType.entries.map {
+                            (listOf("ALL" to "All types") + AnalysisType.entries.map {
                                 it.name to it.name.lowercase().replace('_', ' ').replaceFirstChar { c -> c.uppercase() }
-                            }.forEach { (key, label) ->
+                            }).forEach { (key, label) ->
                                 val selected = selectedTypeFilter == key
                                 FilterChip(
                                     selected = selected,

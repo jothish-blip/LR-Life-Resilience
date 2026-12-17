@@ -1,6 +1,7 @@
 package com.example.domain.analysis
 
 import com.example.core.security.InputSanitizer
+import com.example.core.security.SanitizationPolicy
 import com.example.core.security.SensitiveDataRedactor
 import com.example.domain.model.AnalysisResult
 import com.example.domain.model.AnalysisType
@@ -67,22 +68,26 @@ object EmailAnalyzer {
             }
         }
 
-        // Check Reply-To mismatch in headers or sender text
-        val headerLower = cleanHeaders.lowercase()
+        // Check Reply-To mismatch and header tokens strictly as unverified user-supplied header text
         if (cleanHeaders.isNotBlank()) {
-            val replyToDomain = Regex("(?im)^reply-to:.*@([a-z0-9.-]+\\.[a-z]{2,})").find(cleanHeaders)?.groupValues?.getOrNull(1)?.lowercase()
+            val replyToDomain = Regex("(?im)^reply-to:.*@([a-z0-9.-]+\\.[a-z]{2,})")
+                .find(cleanHeaders)
+                ?.groupValues
+                ?.getOrNull(1)
+                ?.lowercase()
             if (replyToDomain != null && senderDomain != null && replyToDomain != senderDomain) {
                 observed.add("Reply-To domain ($replyToDomain) differs from sender domain ($senderDomain).")
                 categories.add("Reply-To mismatch / BEC risk")
                 riskScore += 3
             }
 
-            // Parse SPF / DKIM / DMARC honestly without fabricating
             val spfMatch = Regex("(?i)spf=(pass|fail|softfail|neutral|none)").find(cleanHeaders)?.groupValues?.getOrNull(1)
             val dkimMatch = Regex("(?i)dkim=(pass|fail|none)").find(cleanHeaders)?.groupValues?.getOrNull(1)
             val dmarcMatch = Regex("(?i)dmarc=(pass|fail|bestguesspass|none)").find(cleanHeaders)?.groupValues?.getOrNull(1)
             if (spfMatch != null || dkimMatch != null || dmarcMatch != null) {
-                observed.add("Parsed email header authentication — SPF: ${spfMatch ?: "not present"}, DKIM: ${dkimMatch ?: "not present"}, DMARC: ${dmarcMatch ?: "not present"}.")
+                observed.add(
+                    "Parsed user-supplied header text (unverified cryptographically) — SPF: ${spfMatch ?: "not present"}, DKIM: ${dkimMatch ?: "not present"}, DMARC: ${dmarcMatch ?: "not present"}."
+                )
                 if (spfMatch == "fail" || spfMatch == "softfail" || dkimMatch == "fail" || dmarcMatch == "fail") {
                     categories.add("Failed email authentication")
                     riskScore += 3
@@ -94,7 +99,6 @@ object EmailAnalyzer {
             observed.add("Email authentication headers (SPF, DKIM, DMARC) were not supplied, so sender authentication could not be verified.")
         }
 
-        // Dangerous attachment references
         val combinedText = "$cleanSubject\n$cleanBody".lowercase()
         if (listOf(".html", ".htm", ".zip", ".rar", ".iso", ".exe", ".apk", ".js", ".vbs", "invoice.pdf.exe").any { combinedText.contains(it) }) {
             observed.add("References a potentially dangerous attachment type (.html, .zip, .apk, .exe, or script).")
@@ -107,7 +111,6 @@ object EmailAnalyzer {
             riskScore += 3
         }
 
-        // Reuse message rules on subject + body
         val msgEval = MessageAnalyzer.analyze("$cleanSubject\n$cleanBody", isOffline)
         observed.addAll(msgEval.observedIndicators.filterNot { it.contains("no known scam keywords", ignoreCase = true) })
         inferred.addAll(msgEval.inferredIndicators)
@@ -121,16 +124,20 @@ object EmailAnalyzer {
             else -> AssessmentLevel.NO_OBVIOUS_RISK
         }
 
+        val safeTitle = SensitiveDataRedactor.makeSanitizedTitle(
+            cleanSubject.ifBlank { cleanSender.ifBlank { cleanBody } }
+        )
+
         return AnalysisResult(
             analysisId = id,
             contentType = AnalysisType.EMAIL,
-            sanitizedTitle = SensitiveDataRedactor.makeSanitizedTitle(cleanSubject.ifBlank { cleanSender.ifBlank { cleanBody } }),
+            sanitizedTitle = safeTitle,
             assessment = assessment,
             threatCategories = categories.distinct(),
             summary = when (assessment) {
                 AssessmentLevel.HIGH_RISK -> "High risk of phishing, impersonation, or fraudulent financial instructions. Do not click links or open attachments."
                 AssessmentLevel.POTENTIAL_RISK -> "Potential warning signs found in sender details, headers, or content."
-                else -> "No clear phishing indicators detected locally, though without full headers sender authenticity cannot be proven."
+                else -> "No clear phishing indicators detected locally, though without full verification sender authenticity cannot be proven."
             },
             whyItMatters = "Email phishing and fake invoices imitate trusted companies or coworkers to steal logins or redirect payments.",
             observedIndicators = observed.distinct(),
@@ -141,15 +148,28 @@ object EmailAnalyzer {
             ),
             verificationSteps = listOf(
                 "Inspect the exact email address after '@' — not just the display name.",
-                "If possible, view full email headers to check SPF, DKIM, and DMARC."
+                "If possible, check raw email headers inside your trusted email provider."
             ),
             limitations = listOf(
                 "LR never opens attachments or loads remote tracking images.",
-                if (cleanHeaders.isBlank()) "SPF/DKIM/DMARC cannot be verified without raw email headers." else "Header checks reflect supplied header text only."
+                if (cleanHeaders.isBlank()) {
+                    "SPF/DKIM/DMARC cannot be verified without raw email headers."
+                } else {
+                    "Header checks parse user-supplied header text only and do not verify cryptographic DKIM signatures against DNS."
+                }
             ),
             evidenceSources = listOf("LR local email & header parser"),
-            extractedArtifacts = senderDomain?.let { listOf("Sender domain: $it") } ?: emptyList(),
-            technicalDetails = "Headers supplied: ${cleanHeaders.isNotBlank()}\nRisk score: $riskScore",
+            extractedArtifacts = buildList {
+                senderDomain?.let { add("Sender domain: $it") }
+                if (cleanSender.isNotBlank()) {
+                    add(
+                        "Sender hint: ${
+                            SensitiveDataRedactor.redactForPolicy(cleanSender, SanitizationPolicy.LOCAL_PERSISTENCE).sanitizedText
+                        }"
+                    )
+                }
+            },
+            technicalDetails = "Headers supplied (unverified text): ${cleanHeaders.isNotBlank()}\nRisk score: $riskScore",
             processingMode = if (isOffline) ProcessingMode.LOCAL_OFFLINE else ProcessingMode.LOCAL_ONLY,
             analysisTimestamp = now
         )

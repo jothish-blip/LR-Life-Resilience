@@ -1,6 +1,7 @@
 package com.example.domain.analysis
 
 import com.example.core.security.InputSanitizer
+import com.example.core.security.SanitizationPolicy
 import com.example.core.security.SensitiveDataRedactor
 import com.example.domain.model.AnalysisResult
 import com.example.domain.model.AnalysisType
@@ -80,13 +81,14 @@ object UrlAnalyzer {
             null
         }
 
-        val host = uri?.host?.lowercase()?.trimEnd('.')
+        val rawHost = uri?.host ?: uri?.rawAuthority?.substringAfterLast("@")?.substringBefore(":")
+        val host = rawHost?.lowercase()?.trimEnd('.')
         val scheme = uri?.scheme?.lowercase()
         val userInfo = uri?.rawUserInfo
         val path = uri?.rawPath.orEmpty().lowercase()
         val query = uri?.rawQuery.orEmpty().lowercase()
 
-        if (uri == null || host.isNullOrBlank() || !host.contains(".")) {
+        if (uri == null || host.isNullOrBlank() || (!host.contains(".") && host != "localhost")) {
             return AnalysisResult(
                 analysisId = id,
                 contentType = AnalysisType.URL,
@@ -121,6 +123,24 @@ object UrlAnalyzer {
             mediumRiskCount++
         } else if (scheme == "https") {
             observed.add("Uses HTTPS encryption (note: scammers also use HTTPS on fake websites).")
+        } else if (scheme != null && scheme !in setOf("http", "https")) {
+            observed.add("Uses non-standard URL scheme ($scheme).")
+            mediumRiskCount++
+        }
+
+        // Localhost / private network host check
+        val isLocalOrInternal = host == "localhost" ||
+            host.endsWith(".local") ||
+            host.endsWith(".internal") ||
+            host.startsWith("127.") ||
+            host.startsWith("10.") ||
+            host.startsWith("192.168.") ||
+            host.startsWith("169.254.") ||
+            Regex("^172\\.(1[6-9]|2\\d|3[0-1])\\.").containsMatchIn(host)
+        if (isLocalOrInternal) {
+            observed.add("Points to a local or private internal network address ($host).")
+            categories.add("Local / internal network link")
+            highRiskCount++
         }
 
         // Raw IP address check
@@ -139,10 +159,10 @@ object UrlAnalyzer {
             highRiskCount++
         }
 
-        // Punycode / Non-ASCII homoglyph check
-        val hasNonAscii = cleaned.any { it.code > 127 }
-        if (host.startsWith("xn--") || host.contains(".xn--") || hasNonAscii) {
-            observed.add("Contains internationalized (Punycode or lookalike Unicode) characters that can mimic familiar brand names.")
+        // Punycode / Non-ASCII homoglyph check strictly on hostname labels (never trigger on localized path/query)
+        val hasNonAsciiHost = host.any { it.code > 127 }
+        if (host.startsWith("xn--") || host.contains(".xn--") || hasNonAsciiHost) {
+            observed.add("Domain host contains internationalized (Punycode or lookalike Unicode) characters that can mimic familiar brand names.")
             categories.add("Lookalike domain (IDN homograph)")
             highRiskCount++
         }
@@ -250,6 +270,11 @@ object UrlAnalyzer {
             limitations.add("Device is offline; live reputation checks were skipped.")
         }
 
+        val sanitizedUri = SensitiveDataRedactor.redactForPolicy(
+            input = normalized,
+            policy = SanitizationPolicy.LOCAL_PERSISTENCE
+        ).sanitizedText
+
         return AnalysisResult(
             analysisId = id,
             contentType = AnalysisType.URL,
@@ -272,7 +297,7 @@ object UrlAnalyzer {
             limitations = limitations,
             evidenceSources = listOf("LR deterministic URL & lookalike inspector"),
             extractedArtifacts = listOf("Domain: $host", "Scheme: ${scheme ?: "unknown"}"),
-            technicalDetails = "Normalized URI: ${SensitiveDataRedactor.redact(normalized).sanitizedText}\nHost labels: ${labels.joinToString(" . ")}\nPath: ${path.ifBlank { "/" }}",
+            technicalDetails = "Normalized URI: $sanitizedUri\nHost labels: ${labels.joinToString(" . ")}\nPath: ${SensitiveDataRedactor.redactForPolicy(path.ifBlank { "/" }, SanitizationPolicy.LOCAL_PERSISTENCE).sanitizedText}",
             processingMode = if (isOffline) ProcessingMode.LOCAL_OFFLINE else ProcessingMode.LOCAL_ONLY,
             analysisTimestamp = now
         )

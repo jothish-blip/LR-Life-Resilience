@@ -1,16 +1,18 @@
 package com.example.domain.analysis
 
+import com.example.core.security.InputSanitizer
 import com.example.domain.model.AnalysisType
 
 object ContentTypeDetector {
 
     private val urlRegex = Regex("(?i)^(https?://|www\\.)[^\\s]+$")
-    private val upiUriRegex = Regex("(?i)^upi://pay\\?.*")
+    private val upiUriRegex = Regex("(?i)^upi://[a-z]+\\?.*")
     private val upiIdRegex = Regex("^[A-Za-z0-9._-]{2,64}@[a-zA-Z]{2,20}$")
     private val phoneRegex = Regex("^(\\+?\\d[\\d\\s-]{6,16}\\d)$")
+    private val ussdRegex = Regex("^\\*{1,2}(?:401|21|61|62|67)\\*.*#?$|^##?(?:21|002)#$")
 
     fun detect(raw: String): AnalysisType {
-        val text = raw.trim()
+        val text = InputSanitizer.normalizeUnicodeDigits(InputSanitizer.sanitizeInput(raw)).trim()
         if (text.isEmpty()) return AnalysisType.MESSAGE
         val lower = text.lowercase()
 
@@ -25,7 +27,7 @@ object ContentTypeDetector {
         if (urlRegex.matches(text)) {
             return AnalysisType.URL
         }
-        if (phoneRegex.matches(text)) {
+        if (phoneRegex.matches(text) || ussdRegex.matches(text.replace(" ", ""))) {
             return AnalysisType.CALL_NUMBER
         }
         if ((lower.contains("from:") && lower.contains("subject:")) ||

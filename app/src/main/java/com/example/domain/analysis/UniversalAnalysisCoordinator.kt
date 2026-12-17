@@ -3,6 +3,8 @@ package com.example.domain.analysis
 import android.content.Context
 import com.example.core.common.ConnectivityHelper
 import com.example.core.localization.AppLanguage
+import com.example.core.security.AppCheckHelper
+import com.example.core.security.SanitizationPolicy
 import com.example.core.security.SensitiveDataRedactor
 import com.example.data.local.UserPreferences
 import com.example.data.repository.LrRepository
@@ -15,20 +17,23 @@ import com.example.domain.model.ProcessingMode
 data class CoordinatedAnalysisOutcome(
     val result: AnalysisResult,
     val aiErrorBanner: String? = null,
-    val redactedFieldsNotice: List<String> = emptyList()
+    val redactedFieldsNotice: List<String> = emptyList(),
+    val containedMandatorySecret: Boolean = false
 )
 
 class UniversalAnalysisCoordinator(
     private val context: Context,
     private val repository: LrRepository,
-    private val geminiEngine: GeminiSafetyEngine
+    private val geminiEngine: GeminiSafetyEngine,
+    private val isAppCheckReady: () -> Boolean = { AppCheckHelper.isExternalAiPermitted() },
+    private val isNetworkOnline: () -> Boolean = { ConnectivityHelper.isOnline(context) }
 ) {
 
     suspend fun runAnalysis(
         request: AnalysisInputRequest,
         prefs: UserPreferences
     ): CoordinatedAnalysisOutcome {
-        val isOffline = !ConnectivityHelper.isOnline(context)
+        val isOffline = !isNetworkOnline()
         val detectedType = request.contentType ?: ContentTypeDetector.detect(request.primaryInput)
 
         val baseResult: AnalysisResult = when (detectedType) {
@@ -83,13 +88,20 @@ class UniversalAnalysisCoordinator(
                 contextDescription = request.secondaryInput,
                 isOffline = isOffline
             )
-            AnalysisType.EMAIL -> EmailAnalyzer.analyze(
-                sender = request.primaryInput,
-                subject = request.secondaryInput,
-                body = request.extractedOcrText.ifBlank { request.primaryInput },
-                headers = request.headersInput,
-                isOffline = isOffline
-            )
+            AnalysisType.EMAIL -> {
+                val bodyText = if (request.contentType == AnalysisType.EMAIL) {
+                    request.extractedOcrText
+                } else {
+                    request.extractedOcrText.ifBlank { request.primaryInput }
+                }
+                EmailAnalyzer.analyze(
+                    sender = if (request.contentType == AnalysisType.EMAIL) request.primaryInput else "",
+                    subject = request.secondaryInput,
+                    body = bodyText,
+                    headers = request.headersInput,
+                    isOffline = isOffline
+                )
+            }
             AnalysisType.SCREENSHOT -> {
                 val text = request.extractedOcrText.ifBlank { request.primaryInput }
                 val msg = MessageAnalyzer.analyze(text, isOffline)
@@ -108,53 +120,83 @@ class UniversalAnalysisCoordinator(
             )
         }
 
-        // Redact sensitive identifiers before any external AI call or storage
         val rawCombined = listOf(
             request.primaryInput,
             request.secondaryInput,
-            request.extractedOcrText
+            request.extractedOcrText,
+            request.headersInput
         ).filter { it.isNotBlank() }.joinToString("\n")
-        val redaction = SensitiveDataRedactor.redact(
+
+        // Mandatory policy-based redaction before external AI or diagnostics.
+        val aiRedaction = SensitiveDataRedactor.redactForPolicy(
             input = rawCombined,
-            maskContactIdentifiers = prefs.redactSensitiveInfo || request.redactSensitiveData
+            policy = SanitizationPolicy.EXTERNAL_AI,
+            maskContactIdentifiers = true
         )
 
-        val canUseAi = !prefs.localOnlyProcessing &&
+        val persistenceRedaction = SensitiveDataRedactor.redactForPolicy(
+            input = rawCombined,
+            policy = SanitizationPolicy.LOCAL_PERSISTENCE,
+            maskContactIdentifiers = true
+        )
+
+        val aiRequested = !prefs.localOnlyProcessing &&
+            !request.localOnlyMode &&
+            !request.forceLocalOnly &&
             prefs.aiAssistedAnalysis &&
             prefs.externalAiConsentGranted &&
             !isOffline &&
             detectedType != AnalysisType.APPLICATION_APK &&
-            baseResult.assessment != AssessmentLevel.INSUFFICIENT_INFORMATION &&
-            redaction.sanitizedText.isNotBlank()
+            baseResult.assessment != AssessmentLevel.INSUFFICIENT_INFORMATION
 
         var aiBanner: String? = null
-        val finalResult = if (canUseAi) {
-            when (
-                val outcome = geminiEngine.enrichAnalysis(
-                    baseResult = baseResult,
-                    sanitizedInputForAi = redaction.sanitizedText,
-                    language = AppLanguage.fromCode(request.languageCode)
-                )
-            ) {
-                is AiEnrichmentOutcome.Enriched -> outcome.result
-                is AiEnrichmentOutcome.Fallback -> {
-                    aiBanner = outcome.errorReason
-                    outcome.result
+        val finalResult = if (aiRequested) {
+            when {
+                !isAppCheckReady() -> {
+                    aiBanner = "Cloud AI attestation is unavailable in this build; showing local deterministic checks."
+                    baseResult.copy(
+                        limitations = (baseResult.limitations +
+                            "Cloud AI skipped because Firebase App Check attestation was not ready.").distinct()
+                    )
+                }
+                aiRedaction.sanitizedText.isBlank() ||
+                    SensitiveDataRedactor.containsOnlyRedactedPlaceholders(aiRedaction.sanitizedText) -> {
+                    aiBanner = "Submission contained only sensitive secrets or personal identifiers; analyzed strictly on device."
+                    baseResult.copy(
+                        limitations = (baseResult.limitations +
+                            "External AI submission blocked because only sensitive credentials or personal identifiers were present.").distinct()
+                    )
+                }
+                else -> {
+                    when (
+                        val outcome = geminiEngine.enrichAnalysis(
+                            baseResult = baseResult,
+                            sanitizedInputForAi = aiRedaction.sanitizedText,
+                            language = AppLanguage.fromCode(request.languageCode)
+                        )
+                    ) {
+                        is AiEnrichmentOutcome.Enriched -> outcome.result
+                        is AiEnrichmentOutcome.Fallback -> {
+                            aiBanner = outcome.errorReason
+                            outcome.result
+                        }
+                    }
                 }
             }
         } else {
             baseResult
         }
 
-        // Save privacy-preserving summary record only if analysis history is enabled
+        val persistedResult = repository.sanitizeResultForPersistence(finalResult)
         if (prefs.saveAnalysisHistory) {
-            repository.saveAnalysisResult(finalResult)
+            repository.saveAnalysisResult(persistedResult)
         }
 
         return CoordinatedAnalysisOutcome(
-            result = finalResult,
+            result = persistedResult,
             aiErrorBanner = aiBanner,
-            redactedFieldsNotice = redaction.detectedTypes
+            redactedFieldsNotice = persistenceRedaction.detectedTypes,
+            containedMandatorySecret = aiRedaction.containedMandatorySecret
         )
     }
 }

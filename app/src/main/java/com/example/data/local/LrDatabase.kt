@@ -15,7 +15,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ConsentRecordEntity::class,
         ThreatIntelligenceCacheEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class LrDatabase : RoomDatabase() {
@@ -31,7 +31,12 @@ abstract class LrDatabase : RoomDatabase() {
 
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                // Schema migration hook ready for future database versions
+                db.execSQL(
+                    "ALTER TABLE analysis_records ADD COLUMN syncStatus TEXT NOT NULL DEFAULT 'LOCAL_ONLY'"
+                )
+                db.execSQL(
+                    "ALTER TABLE analysis_records ADD COLUMN updatedAt INTEGER NOT NULL DEFAULT 0"
+                )
             }
         }
 

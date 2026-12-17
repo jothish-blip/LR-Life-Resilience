@@ -10,18 +10,23 @@ import java.util.UUID
 
 object CallAnalyzer {
 
+    private val ussdForwardingRegex = Regex("^\\*{1,2}(?:401|21|61|62|67)\\*.*#?$|^##?(?:21|002)#$")
+
     fun analyze(
         phoneNumberInput: String,
         callContextOrTranscript: String,
         isOffline: Boolean
     ): AnalysisResult {
-        val numberClean = InputSanitizer.sanitizeInput(phoneNumberInput, 40)
+        val numberClean = InputSanitizer.normalizeUnicodeDigits(
+            InputSanitizer.sanitizeInput(phoneNumberInput, 40)
+        )
         val contextClean = InputSanitizer.sanitizeInput(callContextOrTranscript)
         val now = System.currentTimeMillis()
         val id = UUID.randomUUID().toString()
 
         val digitsOnly = numberClean.filter { it.isDigit() }
-        if (digitsOnly.length < 3 && contextClean.isBlank()) {
+        val isUssdForwarding = ussdForwardingRegex.matches(numberClean.replace(" ", ""))
+        if (digitsOnly.length < 3 && contextClean.isBlank() && !isUssdForwarding) {
             return AnalysisResult(
                 analysisId = id,
                 contentType = AnalysisType.CALL_NUMBER,
@@ -46,7 +51,12 @@ object CallAnalyzer {
         val categories = mutableListOf<String>()
         var riskScore = 0
 
-        if (digitsOnly.isNotEmpty()) {
+        if (isUssdForwarding) {
+            observed.add("Matches USSD / MMI call-forwarding dial code pattern (*401* / *21* / *61* / *67*).")
+            inferred.add("Fraudsters ask victims to dial *401* or *21* codes disguised as 'delivery verification' to secretly divert banking OTP calls.")
+            categories.add("Call-forwarding / USSD hijacking scam")
+            riskScore += 5
+        } else if (digitsOnly.isNotEmpty()) {
             when {
                 numberClean.startsWith("+") && !numberClean.startsWith("+91") -> {
                     val code = numberClean.take(4)
@@ -90,6 +100,10 @@ object CallAnalyzer {
                 }
                 riskScore += 4
             }
+            if (lower.contains("*401*") || lower.contains("*21*") || lower.contains("call forwarding")) {
+                categories.add("Call-forwarding / USSD hijacking scam")
+                riskScore += 4
+            }
             if (lower.contains("anydesk") || lower.contains("teamviewer") || lower.contains("quicksupport") || lower.contains("screen")) {
                 categories.add("Remote access app fraud")
                 riskScore += 4
@@ -106,13 +120,13 @@ object CallAnalyzer {
         }
 
         val maskedTitle = if (digitsOnly.length >= 4) {
-            "Call ••••••${digitsOnly.takeLast(4)}"
+            if (isUssdForwarding) "Dial code (forwarding risk)" else "Call ••••••${digitsOnly.takeLast(4)}"
         } else {
             SensitiveDataRedactor.makeSanitizedTitle(contextClean)
         }
 
         val summary = when (assessment) {
-            AssessmentLevel.HIGH_RISK -> "High risk of phone scam or impersonation. Hang up immediately and do not follow instructions."
+            AssessmentLevel.HIGH_RISK -> "High risk of phone scam or call-forwarding hijack. Hang up immediately and never dial *401* or *21* codes."
             AssessmentLevel.POTENTIAL_RISK -> "Potential scam indicators detected in the number format or caller request."
             AssessmentLevel.INSUFFICIENT_INFORMATION -> "Number format checked, but LR does not invent caller ownership or spam scores. Add what the caller said for a deeper check."
             else -> "No clear scam script matched what you described, though caller IDs can be spoofed."
@@ -125,12 +139,12 @@ object CallAnalyzer {
             assessment = assessment,
             threatCategories = categories.distinct(),
             summary = summary,
-            whyItMatters = "Caller ID numbers can be faked. Scammers pretend to be banks, TRAI, police, or courier agents to steal OTPs or force money transfers.",
+            whyItMatters = "Caller ID numbers can be faked, and dialing call-forwarding codes like *401* or *21* can divert your OTP calls to scammers.",
             observedIndicators = if (observed.isEmpty()) listOf("Format inspected; no caller context supplied.") else observed.distinct(),
             inferredIndicators = inferred.distinct(),
             recommendedActions = listOf(
                 "Hang up immediately if anyone asks for an OTP, PIN, remote-access app, or threatens arrest.",
-                "Never stay on a forced video call ('digital arrest')—Indian police do not arrest people over video calls.",
+                "Never dial *401*, *21*, or similar codes asked by delivery agents or callers; dial ##002# if you suspect call forwarding is active.",
                 "Block the number on your phone and report suspected fraud calls on Sanchar Saathi (Chakshu)."
             ),
             verificationSteps = listOf(
@@ -143,7 +157,7 @@ object CallAnalyzer {
             ),
             evidenceSources = listOf("LR local call format & transcript analyzer"),
             extractedArtifacts = if (digitsOnly.isNotEmpty()) listOf("Masked number: XXXXXX${digitsOnly.takeLast(4)}") else emptyList(),
-            technicalDetails = "Digits length: ${digitsOnly.length}\nContext supplied: ${contextClean.isNotBlank()}",
+            technicalDetails = "Digits length: ${digitsOnly.length}\nUSSD forwarding code: $isUssdForwarding\nContext supplied: ${contextClean.isNotBlank()}",
             processingMode = if (isOffline) ProcessingMode.LOCAL_OFFLINE else ProcessingMode.LOCAL_ONLY,
             analysisTimestamp = now
         )

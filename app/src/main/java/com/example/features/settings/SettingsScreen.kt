@@ -344,10 +344,10 @@ fun SettingsScreen(
                 )
                 LrSettingsSwitchRow(
                     title = "External reputation checks",
-                    subtitle = "Third-party reputation provider is not configured in this build (local checks remain active).",
-                    checked = preferences.externalReputationChecks && !preferences.localOnlyProcessing,
-                    enabled = !preferences.localOnlyProcessing,
-                    onCheckedChange = onSetExternalReputation
+                    subtitle = "Not available in this build (planned for a future phase); local checks remain active.",
+                    checked = false,
+                    enabled = false,
+                    onCheckedChange = {}
                 )
                 LrSettingsSwitchRow(
                     title = "Save analysis history",
@@ -356,8 +356,8 @@ fun SettingsScreen(
                     onCheckedChange = onSetSaveHistory
                 )
                 LrSettingsSwitchRow(
-                    title = "Mask sensitive information",
-                    subtitle = "Redacts OTPs, Aadhaar, card numbers, phone numbers, and UPI IDs.",
+                    title = "Mask contact info in exports",
+                    subtitle = "Masks phone numbers, emails, and UPI IDs in exports. OTPs, PINs, passwords, tokens, Aadhaar, PAN, and card numbers are always redacted.",
                     checked = preferences.redactSensitiveInfo,
                     onCheckedChange = onSetRedactSensitive,
                     showDivider = false
@@ -466,12 +466,12 @@ fun SettingsScreen(
                     title = "Open-source licenses",
                     onClick = {
                         aboutTopic = "Open-source libraries" to
-                            "Built with Jetpack Compose, Material 3, AndroidX Room, DataStore, Navigation Compose, WorkManager, CameraX, ML Kit On-Device Vision, Coil, and Firebase AI Logic."
+                            "Built with Jetpack Compose, Material 3, AndroidX Room, DataStore, Navigation Compose, WorkManager, CameraX, ML Kit On-Device Vision, and Firebase AI Logic."
                     }
                 )
                 LrSettingsRow(
                     title = "Application version",
-                    valueText = "1.0",
+                    valueText = com.example.BuildConfig.VERSION_NAME,
                     onClick = {},
                     showDivider = false
                 )

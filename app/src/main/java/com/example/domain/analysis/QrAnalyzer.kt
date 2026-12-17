@@ -1,6 +1,7 @@
 package com.example.domain.analysis
 
 import com.example.core.security.InputSanitizer
+import com.example.core.security.SanitizationPolicy
 import com.example.core.security.SensitiveDataRedactor
 import com.example.domain.model.AnalysisResult
 import com.example.domain.model.AnalysisType
@@ -12,6 +13,10 @@ object QrAnalyzer {
 
     fun analyzePayload(rawPayload: String, isOffline: Boolean): AnalysisResult {
         val cleaned = InputSanitizer.sanitizeInput(rawPayload, 4096)
+        val redactedPayload = SensitiveDataRedactor.redactForPolicy(
+            input = cleaned,
+            policy = SanitizationPolicy.LOCAL_PERSISTENCE
+        ).sanitizedText
         val now = System.currentTimeMillis()
         val id = UUID.randomUUID().toString()
 
@@ -37,12 +42,12 @@ object QrAnalyzer {
 
         val lower = cleaned.lowercase()
         return when {
-            lower.startsWith("upi://pay") -> {
+            lower.startsWith("upi://") -> {
                 val paymentResult = PaymentAnalyzer.analyze(cleaned, "Decoded from QR code", isOffline)
                 paymentResult.copy(
                     contentType = AnalysisType.QR_CODE,
                     observedIndicators = listOf("QR payload type: UPI payment request (sending money ONLY, never receiving).") + paymentResult.observedIndicators,
-                    extractedArtifacts = listOf("Decoded payload: ${SensitiveDataRedactor.redact(cleaned).sanitizedText}") + paymentResult.extractedArtifacts
+                    extractedArtifacts = (listOf("Decoded payload: $redactedPayload") + paymentResult.extractedArtifacts).distinct()
                 )
             }
             lower.startsWith("http://") || lower.startsWith("https://") -> {
@@ -51,12 +56,14 @@ object QrAnalyzer {
                     contentType = AnalysisType.QR_CODE,
                     observedIndicators = listOf("QR payload type: Website link.") + urlResult.observedIndicators,
                     recommendedActions = listOf("LR decoded this link safely without opening it.") + urlResult.recommendedActions,
-                    extractedArtifacts = listOf("Decoded URL: $cleaned") + urlResult.extractedArtifacts
+                    extractedArtifacts = (listOf("Decoded URL: $redactedPayload") + urlResult.extractedArtifacts).distinct()
                 )
             }
             lower.startsWith("wifi:") -> {
-                val ssid = Regex("(?i)S:([^;]+)").find(cleaned)?.groupValues?.getOrNull(1) ?: "Unknown"
-                val auth = Regex("(?i)T:([^;]+)").find(cleaned)?.groupValues?.getOrNull(1) ?: "Unknown"
+                val rawSsid = Regex("(?i)S:([^;]+)").find(cleaned)?.groupValues?.getOrNull(1) ?: "Unknown"
+                val rawAuth = Regex("(?i)T:([^;]+)").find(cleaned)?.groupValues?.getOrNull(1) ?: "Unknown"
+                val ssid = InputSanitizer.sanitizeInput(rawSsid, 64).ifBlank { "Unknown" }
+                val auth = InputSanitizer.sanitizeInput(rawAuth, 32).ifBlank { "Unknown" }
                 AnalysisResult(
                     analysisId = id,
                     contentType = AnalysisType.QR_CODE,
@@ -100,13 +107,13 @@ object QrAnalyzer {
                     verificationSteps = listOf("Confirm the contact details directly with the person."),
                     limitations = listOf("LR does not automatically add contacts."),
                     evidenceSources = listOf("LR local QR payload parser"),
-                    extractedArtifacts = listOf(SensitiveDataRedactor.redact(cleaned).sanitizedText.take(200)),
+                    extractedArtifacts = listOf(redactedPayload.take(200)),
                     processingMode = if (isOffline) ProcessingMode.LOCAL_OFFLINE else ProcessingMode.LOCAL_ONLY,
                     analysisTimestamp = now
                 )
             }
             lower.startsWith("tel:") || lower.startsWith("smsto:") || lower.contains("://") -> {
-                val scheme = cleaned.substringBefore("://", cleaned.substringBefore(":"))
+                val scheme = cleaned.substringBefore("://", cleaned.substringBefore(":")).take(32)
                 AnalysisResult(
                     analysisId = id,
                     contentType = AnalysisType.QR_CODE,
@@ -124,7 +131,7 @@ object QrAnalyzer {
                     verificationSteps = listOf("Confirm the target app and action are expected."),
                     limitations = listOf("Third-party app deep-link destinations cannot be verified offline."),
                     evidenceSources = listOf("LR local QR payload parser"),
-                    extractedArtifacts = listOf("Payload: ${SensitiveDataRedactor.redact(cleaned).sanitizedText}"),
+                    extractedArtifacts = listOf("Payload: $redactedPayload"),
                     processingMode = if (isOffline) ProcessingMode.LOCAL_OFFLINE else ProcessingMode.LOCAL_ONLY,
                     analysisTimestamp = now
                 )
@@ -134,7 +141,7 @@ object QrAnalyzer {
                 msgEval.copy(
                     contentType = AnalysisType.QR_CODE,
                     observedIndicators = listOf("QR payload type: Plain text.") + msgEval.observedIndicators,
-                    extractedArtifacts = listOf("Decoded text: ${SensitiveDataRedactor.redact(cleaned).sanitizedText.take(240)}")
+                    extractedArtifacts = listOf("Decoded text: ${redactedPayload.take(240)}")
                 )
             }
         }

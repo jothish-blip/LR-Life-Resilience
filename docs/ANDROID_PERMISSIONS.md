@@ -17,8 +17,16 @@ LR follows strict **least-privilege** manifest declarations aligned with Google 
 
 ---
 
-## 2. Zero-Permission & Intent Alternatives Used
+## 2. Manifest, Network & Backup Hardening
 
-- **Screenshots & QR Gallery Images**: Uses `ActivityResultContracts.PickVisualMedia` (Android Photo Picker). `READ_EXTERNAL_STORAGE` and `READ_MEDIA_IMAGES` are **never** declared.
+- **Cleartext Network Disabled**: `android:networkSecurityConfig="@xml/network_security_config"` (`cleartextTrafficPermitted="false"`) prevents unencrypted HTTP transport at the OS layer across all SDKs and app code.
+- **Backup & Device Transfer Disabled**: `android:allowBackup="false"` paired with `backup_rules.xml` and `data_extraction_rules.xml` explicitly excludes `room`/`databases/`, `datastore/`, and `cache/` directories from Auto Backup and Device-to-Device transfer.
+- **Safe Launcher Configuration**: `MainActivity` sets `launchMode="singleTop"` and validates incoming `ACTION_SEND` payloads (`content://` images and length-bounded text).
+
+---
+
+## 3. Zero-Permission & Intent Alternatives Used
+
+- **Screenshots & QR Gallery Images**: Uses `ActivityResultContracts.PickVisualMedia` (Android Photo Picker) enforcing `content://` URIs. `READ_EXTERNAL_STORAGE` and `READ_MEDIA_IMAGES` are **never** declared.
 - **Share Intake (`ACTION_SEND`)**: Accepts shared `text/plain` and `image/*` explicitly sent by the user from SMS, WhatsApp, or browsers—no `READ_SMS` or `BIND_ACCESSIBILITY_SERVICE`.
-- **Installed App Audit (`<queries>`)**: Uses standard `<intent>` queries for `ACTION_MAIN` + `CATEGORY_LAUNCHER` (`PackageManager`) rather than broad `QUERY_ALL_PACKAGES` where possible, keeping app inspection transparent and user-initiated.
+- **Installed App Audit (`<queries>`)**: Uses standard `<intent>` queries for `ACTION_MAIN` + `CATEGORY_LAUNCHER`, `https`, and `ACTION_DIAL`, avoiding broad `QUERY_ALL_PACKAGES`.

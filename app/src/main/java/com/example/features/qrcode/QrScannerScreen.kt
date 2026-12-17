@@ -55,6 +55,8 @@ import com.example.core.design.LrPermissionCard
 import com.example.core.design.LrPrimaryButton
 import com.example.core.design.LrSecondaryButton
 import com.example.core.design.LrTopBar
+import com.example.core.security.SanitizationPolicy
+import com.example.core.security.SensitiveDataRedactor
 import com.example.domain.analysis.ImageExtractionResult
 import com.example.domain.analysis.QrAnalyzer
 import com.example.domain.model.AnalysisResult
@@ -70,7 +72,8 @@ fun QrScannerScreen(
     onSelectImageForQr: (Uri) -> Unit,
     onAnalyzeDecodedPayload: (String, (AnalysisResult) -> Unit) -> Unit,
     onNavigateToResult: (AnalysisResult) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onClearQrOcr: () -> Unit = {}
 ) {
     val colors = LocalLrColors.current
     val context = LocalContext.current
@@ -83,8 +86,11 @@ fun QrScannerScreen(
         )
     }
     var permissionDeniedOnce by rememberSaveable { mutableStateOf(false) }
-    var cameraRequested by rememberSaveable { mutableStateOf(false) }
     var decodedPayload by rememberSaveable { mutableStateOf<String?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose { onClearQrOcr() }
+    }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -146,7 +152,6 @@ fun QrScannerScreen(
                                 if (permissionDeniedOnce) {
                                     ShareHelper.openAppSettings(context)
                                 } else {
-                                    cameraRequested = true
                                     cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                                 }
                             },
@@ -235,7 +240,12 @@ fun QrScannerScreen(
                         testTag = "qr_pick_image_button"
                     )
 
-                    if (ocrResult != null && ocrResult.qrPayloads.isEmpty() && ocrResult.errorMessage == null) {
+                    if (ocrResult != null && ocrResult.errorMessage != null) {
+                        LrErrorState(
+                            title = "Could not inspect image",
+                            message = ocrResult.errorMessage
+                        )
+                    } else if (ocrResult != null && ocrResult.qrPayloads.isEmpty()) {
                         LrErrorState(
                             title = "No QR code found",
                             message = "The selected image did not contain a readable QR code."
@@ -243,6 +253,12 @@ fun QrScannerScreen(
                     }
                 } else {
                     val payload = decodedPayload.orEmpty()
+                    val previewPayload = remember(payload) {
+                        SensitiveDataRedactor.redactForPolicy(
+                            input = payload,
+                            policy = SanitizationPolicy.LOCAL_PERSISTENCE
+                        ).sanitizedText.take(500)
+                    }
                     val previewSummary = remember(payload) {
                         QrAnalyzer.analyzePayload(payload, isOffline = true)
                     }
@@ -260,7 +276,7 @@ fun QrScannerScreen(
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = payload,
+                                text = previewPayload,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.primaryText
                             )
@@ -286,7 +302,10 @@ fun QrScannerScreen(
 
                     LrSecondaryButton(
                         text = "Scan another QR code",
-                        onClick = { decodedPayload = null },
+                        onClick = {
+                            decodedPayload = null
+                            onClearQrOcr()
+                        },
                         modifier = Modifier.fillMaxWidth()
                     )
                 }

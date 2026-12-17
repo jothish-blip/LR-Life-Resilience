@@ -72,9 +72,12 @@ fun LrAppRoot(
     val analysisState by viewModel.analysisState.collectAsStateWithLifecycle()
     val selectedResult by viewModel.selectedResult.collectAsStateWithLifecycle()
     val ocrState by viewModel.ocrState.collectAsStateWithLifecycle()
+    val qrOcrState by viewModel.qrOcrState.collectAsStateWithLifecycle()
     val isOcrLoading by viewModel.isOcrLoading.collectAsStateWithLifecycle()
     val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
     val apkError by viewModel.apkError.collectAsStateWithLifecycle()
+    val contactSaveError by viewModel.contactSaveError.collectAsStateWithLifecycle()
+    val legacyMigrationNotice by viewModel.legacyMigrationNotice.collectAsStateWithLifecycle()
 
     val strings = LocalizedStrings.get(prefs.language)
 
@@ -255,13 +258,14 @@ fun LrAppRoot(
                                     onClearOcr = { viewModel.clearOcrState() },
                                     onOpenQrScanner = { navController.navigate(QrScannerRoute) },
                                     onOpenApkInspector = { navController.navigate(ApkInspectorRoute) },
-                                    onRunAnalysis = { type, primary, secondary, headers, ocr, onDone ->
+                                    onRunAnalysis = { type, primary, secondary, headers, ocr, forceLocalOnly, onDone ->
                                         viewModel.runAnalysis(
                                             contentType = type,
                                             primaryInput = primary,
                                             secondaryInput = secondary,
                                             headersInput = headers,
                                             extractedOcrText = ocr,
+                                            forceLocalOnly = forceLocalOnly,
                                             onComplete = onDone
                                         )
                                     },
@@ -358,8 +362,8 @@ fun LrAppRoot(
 
                             composable<QrScannerRoute> {
                                 QrScannerScreen(
-                                    ocrResult = ocrState,
-                                    onSelectImageForQr = { uri -> viewModel.extractImageOcrAndQr(uri) },
+                                    ocrResult = qrOcrState,
+                                    onSelectImageForQr = { uri -> viewModel.extractQrFromImageUri(uri) },
                                     onAnalyzeDecodedPayload = { payload, onDone ->
                                         viewModel.runAnalysis(
                                             contentType = AnalysisType.QR_CODE,
@@ -370,7 +374,8 @@ fun LrAppRoot(
                                     onNavigateToResult = { result ->
                                         navController.navigate(AnalysisResultRoute(result.analysisId))
                                     },
-                                    onBack = { navController.popBackStack() }
+                                    onBack = { navController.popBackStack() },
+                                    onClearQrOcr = { viewModel.clearQrOcrState() }
                                 )
                             }
 
@@ -431,7 +436,12 @@ fun LrAppRoot(
                                     contacts = trustedContacts,
                                     onSaveContact = { viewModel.saveTrustedContact(it) },
                                     onDeleteContact = { viewModel.deleteTrustedContact(it) },
-                                    onBack = { navController.popBackStack() }
+                                    onBack = { navController.popBackStack() },
+                                    contactSaveError = contactSaveError,
+                                    legacyMigrationNotice = legacyMigrationNotice,
+                                    onDismissSaveError = { viewModel.clearContactSaveError() },
+                                    onDismissMigrationNotice = { viewModel.clearLegacyMigrationNotice() },
+                                    onMigrateLegacyContacts = { viewModel.migrateLegacyTrustedContacts() }
                                 )
                             }
 

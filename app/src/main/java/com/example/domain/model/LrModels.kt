@@ -33,6 +33,13 @@ enum class ProcessingMode {
 }
 
 @Serializable
+enum class SyncStatus {
+    LOCAL_ONLY,
+    PENDING_SYNC,
+    SYNCED
+}
+
+@Serializable
 data class AnalysisResult(
     val analysisId: String,
     val contentType: AnalysisType,
@@ -51,7 +58,9 @@ data class AnalysisResult(
     val technicalDetails: String = "",
     val processingMode: ProcessingMode,
     val analysisTimestamp: Long,
-    val isSaved: Boolean = false
+    val isSaved: Boolean = false,
+    val syncStatus: SyncStatus = SyncStatus.LOCAL_ONLY,
+    val updatedAt: Long = analysisTimestamp
 )
 
 @Serializable
@@ -60,7 +69,9 @@ data class TrustedContact(
     val name: String,
     val phoneOrHandle: String,
     val relationship: String,
-    val addedAt: Long
+    val addedAt: Long,
+    val isLegacyUnencrypted: Boolean = false,
+    val decryptionError: String? = null
 )
 
 @Serializable
@@ -90,6 +101,7 @@ data class AnalysisInputRequest(
     val packageNameOrApkInfo: ApkInspectionMetadata? = null,
     val aiConsentGranted: Boolean = false,
     val localOnlyMode: Boolean = false,
+    val forceLocalOnly: Boolean = false,
     val redactSensitiveData: Boolean = true,
     val languageCode: String = "en"
 )

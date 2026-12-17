@@ -1,6 +1,12 @@
 package com.example.data.repository
 
-import com.example.core.security.CryptoManager
+import android.content.Context
+import com.example.core.security.CryptoDecryptResult
+import com.example.core.security.CryptoEncryptResult
+import com.example.core.security.CryptoEngine
+import com.example.core.security.InputSanitizer
+import com.example.core.security.SanitizationPolicy
+import com.example.core.security.SensitiveDataRedactor
 import com.example.data.local.AnalysisRecordEntity
 import com.example.data.local.ConsentRecordEntity
 import com.example.data.local.LrDatabase
@@ -11,15 +17,29 @@ import com.example.domain.model.AnalysisType
 import com.example.domain.model.AssessmentLevel
 import com.example.domain.model.ConsentRecord
 import com.example.domain.model.ProcessingMode
+import com.example.domain.model.SyncStatus
 import com.example.domain.model.TrustedContact
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.File
+
+sealed interface ContactSaveOutcome {
+    data object Saved : ContactSaveOutcome
+    data class Failed(val reason: String) : ContactSaveOutcome
+}
+
+data class LegacyMigrationOutcome(
+    val migratedCount: Int,
+    val failedCount: Int
+)
 
 class LrRepository(
     private val database: LrDatabase,
-    private val cryptoManager: CryptoManager
+    private val cryptoEngine: CryptoEngine,
+    private val cloudSyncGateway: CloudSyncGateway = DisabledCloudSyncGateway
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -37,15 +57,7 @@ class LrRepository(
 
     val trustedContacts: Flow<List<TrustedContact>> =
         contactDao.observeAll().map { list ->
-            list.map { entity ->
-                TrustedContact(
-                    id = entity.id,
-                    name = cryptoManager.decrypt(entity.encryptedName).ifBlank { "Trusted contact" },
-                    phoneOrHandle = cryptoManager.decrypt(entity.encryptedPhoneOrHandle),
-                    relationship = entity.relationship,
-                    addedAt = entity.addedAt
-                )
-            }
+            list.map { entity -> entity.toDomain() }
         }
 
     val checklistStates: Flow<Map<String, Boolean>> =
@@ -66,8 +78,38 @@ class LrRepository(
             }
         }
 
+    fun isCloudSyncReady(): Boolean = cloudSyncGateway.isCloudSyncConfigured()
+
+    /**
+     * Enforces mandatory persistence sanitization across every stored text field
+     * and protects extracted artifacts & technical details at rest when Keystore is available.
+     */
+    fun sanitizeResultForPersistence(result: AnalysisResult): AnalysisResult {
+        fun clean(text: String, maxLen: Int = 800): String {
+            val normalized = InputSanitizer.sanitizeInput(text, maxLen)
+            return SensitiveDataRedactor.redactForPolicy(
+                normalized,
+                SanitizationPolicy.LOCAL_PERSISTENCE
+            ).sanitizedText
+        }
+
+        return result.copy(
+            sanitizedTitle = clean(result.sanitizedTitle, 80).ifBlank { "Analysis item" },
+            summary = clean(result.summary, 500),
+            whyItMatters = clean(result.whyItMatters, 400),
+            observedIndicators = result.observedIndicators.map { clean(it, 300) }.distinct(),
+            inferredIndicators = result.inferredIndicators.map { clean(it, 300) }.distinct(),
+            recommendedActions = result.recommendedActions.map { clean(it, 300) }.distinct(),
+            verificationSteps = result.verificationSteps.map { clean(it, 300) }.distinct(),
+            limitations = result.limitations.map { clean(it, 300) }.distinct(),
+            extractedArtifacts = result.extractedArtifacts.map { clean(it, 260) }.distinct(),
+            technicalDetails = clean(result.technicalDetails, 1200)
+        )
+    }
+
     suspend fun saveAnalysisResult(result: AnalysisResult) {
-        analysisDao.insert(result.toEntity())
+        val sanitized = sanitizeResultForPersistence(result)
+        analysisDao.insert(sanitized.toEntity())
     }
 
     suspend fun getAnalysisById(id: String): AnalysisResult? {
@@ -92,21 +134,89 @@ class LrRepository(
         if (retentionDays <= 0) return
         val cutoff = System.currentTimeMillis() - retentionDays * 86_400_000L
         analysisDao.deleteOlderThan(cutoff)
+        cacheDao.purgeExpired(System.currentTimeMillis())
     }
 
     suspend fun clearAnalysisHistory() {
         analysisDao.clearAll()
     }
 
-    suspend fun saveTrustedContact(contact: TrustedContact) {
-        val entity = TrustedContactEntity(
-            id = contact.id,
-            encryptedName = cryptoManager.encrypt(contact.name.trim()),
-            encryptedPhoneOrHandle = cryptoManager.encrypt(contact.phoneOrHandle.trim()),
-            relationship = contact.relationship.trim(),
-            addedAt = if (contact.addedAt == 0L) System.currentTimeMillis() else contact.addedAt
+    suspend fun saveTrustedContact(contact: TrustedContact): ContactSaveOutcome {
+        val cleanName = InputSanitizer.sanitizeInput(contact.name, 80)
+        val cleanPhone = InputSanitizer.sanitizeInput(contact.phoneOrHandle, 64)
+        val cleanRelation = InputSanitizer.sanitizeInput(contact.relationship, 40)
+
+        if (cleanName.isBlank()) {
+            return ContactSaveOutcome.Failed("Contact name is required.")
+        }
+
+        val encName = when (val res = cryptoEngine.encrypt(cleanName)) {
+            is CryptoEncryptResult.Success -> res.cipherText
+            is CryptoEncryptResult.Failure -> return ContactSaveOutcome.Failed(res.reason)
+        }
+        val encPhone = when (val res = cryptoEngine.encrypt(cleanPhone)) {
+            is CryptoEncryptResult.Success -> res.cipherText
+            is CryptoEncryptResult.Failure -> return ContactSaveOutcome.Failed(res.reason)
+        }
+
+        contactDao.upsert(
+            TrustedContactEntity(
+                id = contact.id,
+                encryptedName = encName,
+                encryptedPhoneOrHandle = encPhone,
+                relationship = cleanRelation,
+                addedAt = if (contact.addedAt == 0L) System.currentTimeMillis() else contact.addedAt
+            )
         )
-        contactDao.upsert(entity)
+        return ContactSaveOutcome.Saved
+    }
+
+    /**
+     * Upgrades legacy `jvm:v1:` contacts to AES-256-GCM when hardware Keystore encryption succeeds.
+     */
+    suspend fun migrateLegacyTrustedContacts(): LegacyMigrationOutcome {
+        val existing = contactDao.observeAll().first()
+        var migrated = 0
+        var failed = 0
+        for (entity in existing) {
+            val nameDec = cryptoEngine.decrypt(entity.encryptedName)
+            val phoneDec = cryptoEngine.decrypt(entity.encryptedPhoneOrHandle)
+            val hasLegacy = nameDec is CryptoDecryptResult.LegacyUnencrypted ||
+                phoneDec is CryptoDecryptResult.LegacyUnencrypted
+            if (!hasLegacy) continue
+
+            val plainName = when (nameDec) {
+                is CryptoDecryptResult.LegacyUnencrypted -> nameDec.plainText
+                is CryptoDecryptResult.Success -> nameDec.plainText
+                else -> {
+                    failed++
+                    continue
+                }
+            }
+            val plainPhone = when (phoneDec) {
+                is CryptoDecryptResult.LegacyUnencrypted -> phoneDec.plainText
+                is CryptoDecryptResult.Success -> phoneDec.plainText
+                else -> {
+                    failed++
+                    continue
+                }
+            }
+
+            val reEncName = cryptoEngine.encrypt(plainName)
+            val reEncPhone = cryptoEngine.encrypt(plainPhone)
+            if (reEncName is CryptoEncryptResult.Success && reEncPhone is CryptoEncryptResult.Success) {
+                contactDao.upsert(
+                    entity.copy(
+                        encryptedName = reEncName.cipherText,
+                        encryptedPhoneOrHandle = reEncPhone.cipherText
+                    )
+                )
+                migrated++
+            } else {
+                failed++
+            }
+        }
+        return LegacyMigrationOutcome(migratedCount = migrated, failedCount = failed)
     }
 
     suspend fun deleteTrustedContact(id: Long) {
@@ -135,15 +245,87 @@ class LrRepository(
         )
     }
 
-    suspend fun deleteAllLocalData() {
+    suspend fun deleteAllLocalData(context: Context? = null) {
         analysisDao.clearAll()
         contactDao.clearAll()
         checklistDao.clearAll()
         consentDao.clearAll()
         cacheDao.clearAll()
+        context?.let { purgeTemporaryFiles(it) }
+    }
+
+    fun purgeTemporaryFiles(context: Context) {
+        val cacheDirs = listOf("apk_inspect", "ocr_tmp", "share_tmp")
+        cacheDirs.forEach { dirName ->
+            val dir = File(context.cacheDir, dirName)
+            if (dir.exists()) {
+                dir.deleteRecursively()
+            }
+        }
+    }
+
+    private fun TrustedContactEntity.toDomain(): TrustedContact {
+        val nameDec = cryptoEngine.decrypt(encryptedName)
+        val phoneDec = cryptoEngine.decrypt(encryptedPhoneOrHandle)
+
+        val isLegacy = nameDec is CryptoDecryptResult.LegacyUnencrypted ||
+            phoneDec is CryptoDecryptResult.LegacyUnencrypted
+
+        val errorMsg = when {
+            nameDec is CryptoDecryptResult.KeyUnavailable -> nameDec.reason
+            phoneDec is CryptoDecryptResult.KeyUnavailable -> phoneDec.reason
+            nameDec is CryptoDecryptResult.Corrupted -> nameDec.reason
+            phoneDec is CryptoDecryptResult.Corrupted -> phoneDec.reason
+            else -> null
+        }
+
+        val resolvedName = when (nameDec) {
+            is CryptoDecryptResult.Success -> nameDec.plainText.ifBlank { "Trusted contact" }
+            is CryptoDecryptResult.LegacyUnencrypted -> nameDec.plainText.ifBlank { "Trusted contact" }
+            else -> "Protected contact (re-entry needed)"
+        }
+
+        val resolvedPhone = when (phoneDec) {
+            is CryptoDecryptResult.Success -> phoneDec.plainText
+            is CryptoDecryptResult.LegacyUnencrypted -> phoneDec.plainText
+            else -> ""
+        }
+
+        return TrustedContact(
+            id = id,
+            name = resolvedName,
+            phoneOrHandle = resolvedPhone,
+            relationship = relationship,
+            addedAt = addedAt,
+            isLegacyUnencrypted = isLegacy,
+            decryptionError = errorMsg
+        )
+    }
+
+    private fun protectAtRest(plainText: String): String {
+        if (plainText.isBlank()) return ""
+        return when (val encrypted = cryptoEngine.encrypt(plainText)) {
+            is CryptoEncryptResult.Success -> encrypted.cipherText
+            is CryptoEncryptResult.Failure -> plainText // Already policy-redacted non-secret text
+        }
+    }
+
+    private fun unprotectFromRest(stored: String): String {
+        if (stored.isBlank()) return ""
+        if (!stored.startsWith("enc:v1:") && !stored.startsWith("jvm:v1:")) {
+            return stored
+        }
+        return when (val dec = cryptoEngine.decrypt(stored)) {
+            is CryptoDecryptResult.Success -> dec.plainText
+            is CryptoDecryptResult.LegacyUnencrypted -> dec.plainText
+            is CryptoDecryptResult.KeyUnavailable -> ""
+            is CryptoDecryptResult.Corrupted -> ""
+        }
     }
 
     private fun AnalysisResult.toEntity(): AnalysisRecordEntity {
+        val rawArtifactsJson = json.encodeToString(extractedArtifacts)
+        val rawTechDetails = technicalDetails
         return AnalysisRecordEntity(
             analysisId = analysisId,
             contentType = contentType.name,
@@ -158,16 +340,26 @@ class LrRepository(
             verificationStepsJson = json.encodeToString(verificationSteps),
             limitationsJson = json.encodeToString(limitations),
             evidenceSourcesJson = json.encodeToString(evidenceSources),
-            extractedArtifactsJson = json.encodeToString(extractedArtifacts),
-            technicalDetails = technicalDetails,
+            extractedArtifactsJson = protectAtRest(rawArtifactsJson),
+            technicalDetails = protectAtRest(rawTechDetails),
             processingMode = processingMode.name,
             analysisTimestamp = analysisTimestamp,
-            isSaved = isSaved
+            isSaved = isSaved,
+            syncStatus = syncStatus.name,
+            updatedAt = updatedAt
         )
     }
 
     private fun AnalysisRecordEntity.toDomainOrNull(): AnalysisResult? {
         return try {
+            val decArtifactsJson = unprotectFromRest(extractedArtifactsJson)
+            val parsedArtifacts: List<String> = if (decArtifactsJson.isBlank()) {
+                emptyList()
+            } else {
+                json.decodeFromString(decArtifactsJson)
+            }
+            val decTechDetails = unprotectFromRest(technicalDetails)
+
             AnalysisResult(
                 analysisId = analysisId,
                 contentType = AnalysisType.valueOf(contentType),
@@ -182,11 +374,13 @@ class LrRepository(
                 verificationSteps = json.decodeFromString(verificationStepsJson),
                 limitations = json.decodeFromString(limitationsJson),
                 evidenceSources = json.decodeFromString(evidenceSourcesJson),
-                extractedArtifacts = json.decodeFromString(extractedArtifactsJson),
-                technicalDetails = technicalDetails,
+                extractedArtifacts = parsedArtifacts,
+                technicalDetails = decTechDetails,
                 processingMode = ProcessingMode.valueOf(processingMode),
                 analysisTimestamp = analysisTimestamp,
-                isSaved = isSaved
+                isSaved = isSaved,
+                syncStatus = SyncStatus.entries.firstOrNull { it.name == syncStatus } ?: SyncStatus.LOCAL_ONLY,
+                updatedAt = if (updatedAt == 0L) analysisTimestamp else updatedAt
             )
         } catch (_: Exception) {
             null

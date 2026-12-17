@@ -1,6 +1,6 @@
 # Architecture — LR (Life & Resilience)
 
-LR uses a modular **Clean Architecture + MVVM** structure inside the `com.example` package, separating pure Kotlin analysis engines, Android platform integrations, encrypted/Room local storage, and Jetpack Compose UI.
+LR uses a modular **Clean Architecture + MVVM** structure inside the `com.example` package, separating pure Kotlin analysis engines, Android platform integrations, fail-closed encrypted/Room storage, and Jetpack Compose UI.
 
 ---
 
@@ -8,32 +8,34 @@ LR uses a modular **Clean Architecture + MVVM** structure inside the `com.exampl
 
 ```text
 UI / Features (Jetpack Compose)
-   └── LrMainViewModel (StateFlow + Coroutines)
-          └── LrRepository (Room + CryptoManager + UserPreferencesRepository)
+   └── LrMainViewModel (StateFlow + Coroutines + Application context)
+          └── LrRepository (Room v2 + CryptoManager + UserPreferencesRepository + Temp Cleanup)
           └── UniversalAnalysisCoordinator
+                 ├── InputSanitizer & SensitiveDataRedactor (6 Sanitization Policies)
                  ├── Local Deterministic Analyzers (Pure Kotlin / Android PackageManager / ML Kit)
-                 └── GeminiSafetyEngine (Optional Firebase AI Logic + Redaction)
+                 └── GeminiSafetyEngine (Optional Firebase AI Logic + AppCheckHelper Gate)
 ```
 
 ### Presentation Layer (`features/`, `core/navigation/`, `core/design/`, `ui/theme/`)
-- **State Holder**: `LrMainViewModel` exposes immutable `StateFlow` streams (`preferences`, `analyzeUiState`, `analysisHistory`, `trustedContacts`, `checklistStates`, `qrScanState`, `installedAppsState`) and coordinates async jobs on `viewModelScope`.
+- **State Holder**: `LrMainViewModel` (`AndroidViewModel`) exposes immutable `StateFlow` streams (`preferences`, `analyzeUiState`, `qrOcrState`, `analysisHistory`, `trustedContacts`, `checklistStates`, `qrScanState`, `installedAppsState`, `contactSaveError`, `legacyMigrationNotice`), awaits initial DataStore preferences before startup retention pruning and legacy contact migration, and executes async work on `viewModelScope`.
 - **Type-Safe Navigation (`LrRoutes.kt`, `LrAppRoot.kt`)**: Uses `@Serializable` route objects (`OnboardingRoute`, `HomeRoute`, `AnalyzeRoute`, `ResultRoute`, `QrScannerRoute`, `ApkInspectorRoute`, `ActivityRoute`, `SafetyRoute`, `IdentityRoute`, `ReportingRoute`, `TrustedContactsRoute`, `SettingsRoute`, `AttackLabRoute`).
-- **System Share Intake**: `MainActivity` accepts `ACTION_SEND` (`text/plain` and `image/*`) and forwards shared content directly into `LrMainViewModel` so users can check suspicious SMS/WhatsApp forwards or screenshots in one tap.
+- **System Share Intake**: `MainActivity` validates incoming `ACTION_SEND` (`text/plain` length bounds and `content://` image URI schemes) and forwards sanitized intake requests directly into `LrMainViewModel`.
 
 ### Domain Layer (`domain/model/`, `domain/analysis/`)
-- Pure models in `LrModels.kt`: `AnalysisType`, `RiskLevel`, `AnalysisResult`, `SignalItem`, `TrustedContact`, `AppInspectionSummary`, `IdentityExposureInput`, `SafetyPlaybook`, `AttackLabScenario`.
-- **UniversalAnalysisCoordinator**: Auto-detects input category via `ContentTypeDetector`, runs the specialized deterministic analyzer, and—only if online, AI consent is granted, and not forced local-only—requests structured verification notes from `GeminiSafetyEngine`.
+- Pure models in `LrModels.kt`: `AnalysisType`, `AssessmentLevel`, `ProcessingMode`, `AnalysisResult`, `SignalItem`, `TrustedContact`, `AppInspectionSummary`, `IdentityExposureInput`, `SafetyPlaybook`, `AttackLabScenario`.
+- **UniversalAnalysisCoordinator**: Normalizes/detects category via `ContentTypeDetector`, validates that the input is non-empty, computes deterministic local analysis immediately, optionally stages a **reviewable redacted submission preview** when sensitive data is detected, and calls `GeminiSafetyEngine` only when all security gates pass (`!offlineStrictMode`, `!forceLocalOnly`, `aiAnalysisEnabled`, `isNetworkOnline()`, `AppCheckHelper.isExternalAiPermitted()`, and non-secret-only content).
 
 ### Data & Security Layer (`data/local/`, `data/repository/`, `core/security/`)
-- **Room (`LrDatabase`)**: Stores `AnalysisRecordEntity`, `EncryptedTrustedContactEntity`, and `ChecklistStateEntity`.
-- **DataStore (`UserPreferencesRepository`)**: Stores `onboardingCompleted`, `themeMode`, `language`, `aiAnalysisEnabled`, and `offlineStrictMode`.
-- **Encryption (`CryptoManager`)**: Encrypts/decrypts trusted contact handles with `AndroidKeyStore` AES-256-GCM.
-- **App Check (`AppCheckHelper`)**: Installs `DebugAppCheckProviderFactory` in debug builds and `PlayIntegrityAppCheckProviderFactory` (with graceful setup) in release builds before Compose mounts.
+- **Room (`LrDatabase` v2 with `MIGRATION_1_2`)**: Stores `AnalysisRecordEntity` (with forward-compatible `syncStatus` and `updatedAt` columns plus encrypted `extractedArtifactsJson` and `technicalDetails`), `EncryptedTrustedContactEntity`, and `ChecklistStateEntity`.
+- **Phase 02 Sync Preparation (`CloudSyncPreparation.kt`)**: Pure preparation helpers (`toSanitizedCloudPayload()`) applying `SanitizationPolicy.FUTURE_CLOUD_SYNC` ahead of Phase 02 Firebase Auth & Firestore integration.
+- **DataStore (`UserPreferencesRepository`)**: Stores `onboardingCompleted`, `themeMode`, `language`, `aiAnalysisEnabled`, `offlineStrictMode`, and `maskContactsOnExport`.
+- **Encryption (`CryptoEngine`, `CryptoManager`)**: Fail-closed `AndroidKeyStore` AES-256-GCM implementation (`TestCryptoEngine` isolated in `app/src/test/`).
+- **App Check (`AppCheckHelper`)**: Installs `DebugAppCheckProviderFactory` in debug builds and `RecaptchaAppCheckProviderFactory` (`R.string.recaptcha_site_key`) in release builds, tracking initialization status so unverified release builds fail closed on cloud AI requests.
 
 ---
 
 ## 2. Offline & Degradation Guarantees
 
 - All core screens and deterministic analyzers operate **100% offline**.
-- If network is absent or `offlineStrictMode = true`, `UniversalAnalysisCoordinator` returns the complete local deterministic report with `usedAiEnhancement = false` and never blocks on cloud timeouts.
-- If `GeminiSafetyEngine` throws or App Check is unconfigured, the coordinator catches the exception safely and appends an informational note while preserving the local verdict.
+- If network is absent, `offlineStrictMode = true`, or `AppCheckHelper.isExternalAiPermitted()` is `false`, `UniversalAnalysisCoordinator` returns the complete local deterministic report (`LOCAL_ONLY` or `LOCAL_FALLBACK_*`) without blocking on network timeouts.
+- `GeminiSafetyEngine` enforces per-model coroutine timeouts (`25s` primary `gemini-4-hydrogen`, `35s` fallback `gemini-3.5-flash-lite`), preserves `CancellationException`, validates JSON payloads safely, and preserves the deterministic severity floor.

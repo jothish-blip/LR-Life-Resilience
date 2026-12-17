@@ -316,10 +316,15 @@ fun AnalysisResultScreen(
                             text = strings.actionCopyGuidance,
                             icon = Icons.Outlined.ContentCopy,
                             onClick = {
+                                val safeGuidance = com.example.core.security.SensitiveDataRedactor.redactForPolicy(
+                                    input = result.recommendedActions.joinToString("\n"),
+                                    policy = com.example.core.security.SanitizationPolicy.SHARING_AND_EXPORT,
+                                    maskContactIdentifiers = true
+                                ).sanitizedText
                                 ShareHelper.copyToClipboard(
                                     context,
                                     "LR Guidance",
-                                    result.recommendedActions.joinToString("\n")
+                                    safeGuidance
                                 )
                                 scope.launch {
                                     snackbarHostState.showSnackbar("Safety guidance copied")
