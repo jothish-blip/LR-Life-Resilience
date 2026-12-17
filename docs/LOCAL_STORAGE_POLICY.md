@@ -16,12 +16,13 @@ These defaults ensure the pre-authentication welcome screen renders in the user'
 
 ## 2. Prohibited On-Device Persistence
 
-| Mechanism | LR-P02 Policy | Enforcement |
+| Mechanism | LR-P03 Policy | Enforcement |
 |---|---|---|
-| **Firestore Offline SQLite Cache (`PersistentCacheSettings`)** | **Prohibited** | `FirebaseProvider.firestore()` enforces `MemoryCacheSettings.newBuilder().build()`; verified by static scan (`0` violations). |
-| **Room Database (`lr_safety_database.db`)** | **Deprecated / Migration-Only** | Never opened or recreated unless `lr_safety_database.db` already exists from a pre-cloud install. Automatically wiped after consented upload or explicit decline (`LegacyRoomMigrationManager`). |
-| **Legacy `UserPreferencesRepository` (`lr_preferences`)** | **Deprecated / Wiped on Migration** | Contains legacy booleans from pre-cloud builds; deleted cleanly once migrated or declined. |
-| **Profile Avatar Disk Caching** | **Prohibited** | `ProfilePhotoManager` decodes, crops, strips EXIF, and caches `ImageBitmap` strictly in RAM (`StateFlow`), never writing avatars to `cacheDir` or disk image loaders; Storage uploads are deferred on Spark tier. |
+| **Firestore Offline SQLite Cache (`PersistentCacheSettings`)** | **Prohibited** | `FirebaseProvider.firestore()` enforces `MemoryCacheSettings.newBuilder().build()` and `terminateAndClearFirestoreCache()` terminates/clears the client deterministically on sign-out and deletion. |
+| **Room Database (`lr_safety_database.db`)** | **Quarantined / Migration-Only** | Never opened or recreated unless `lr_safety_database.db` already exists from a pre-cloud install. Verifies ownership metadata; unowned DBs enter `QuarantinedUnowned` (delete-only, never uploaded). `purgeLegacyLocalStores` uses `LrDatabase.closeAndResetInstance()`. |
+| **Saved-Instance Bundles (`rememberSaveable`) for PII** | **Prohibited** | Passwords, confirm passwords, OTPs, emails, personal names, locations, contacts, analysis payloads, and decoded QR payloads strictly use volatile `remember` (`LR-SEC-010`). |
+| **Legacy `UserPreferencesRepository` (`lr_preferences`)** | **Deprecated / Wiped on Purge** | Contains legacy booleans from pre-cloud builds; deleted cleanly during legacy wipe. |
+| **Profile Avatar Disk Caching** | **Prohibited** | Initials avatars render cleanly without Storage or disk image loaders; `ProfilePhotoManager.clearInMemoryCache()` clears any in-memory bitmap immediately. |
 | **Remote Config Cache (`RemoteConfigHelper`)** | **Non-PII Flags Only** | Stores only feature availability booleans, allowlisted free Gemini model names, and non-PII banner strings; holds zero user data or secrets. |
 | **Device Cloud / ADB Backups** | **Blocked** | `AndroidManifest.xml` enforces `android:allowBackup="false"` with explicit exclusions in `backup_rules.xml` and `data_extraction_rules.xml`. |
 | **Temporary Inspection Files** (`apk_inspect`, `ocr_tmp`, `share_tmp`, `ocr_cache`) | **Transient Only** | Bounded to `cacheDir`, swept per operation and purged on `teardownAccountScope()`. |

@@ -23,7 +23,7 @@ LR stores all user-associated data inside named Firestore database **`ai-studio-
 
 ### `/users/{uid}` (`CloudUserProfile`)
 - **Required fields**: `uid` (must match path `{uid}`), `firstName` (`1..80`), `lastName` (`1..80`), `ageEligible` (must be `true`), `country` (`1..80`), `stateOrRegion` (`1..80`), `preferredLanguage` (`en` | `te` | `hi`), `profession` (`1..80`), `onboardingCompleted` (bool), `privacyAcknowledged` (bool), `aiConsentGranted` (bool), `accountStatus` (`ACTIVE` | `DELETING`), `schemaVersion` (`1`), `createdAt` (immutable server timestamp), `updatedAt` (server timestamp).
-- **Optional fields**: `cityOrTown`, `discoverySource`, `photoStoragePath`, `photoDownloadUrl`, `linkedProviders` (list, `<= 5`). Null optionals are stripped in `CloudUserProfile.toCreateMap()`.
+- **Optional fields**: `age` (integer `18..120`), `cityOrTown`, `discoverySource`, `photoStoragePath`, `photoDownloadUrl`, `linkedProviders` (list, `<= 5`). Null optionals are stripped in `CloudUserProfile.toCreateMap()`.
 
 ### `/users/{uid}/preferences/main` (`CloudUserPreferences`)
 - Strict document ID **`main`** enforced by `firestore.rules`.

@@ -1,12 +1,7 @@
 package com.example.features.onboarding
 
-import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,23 +17,21 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.PersonOutline
-import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Surface
@@ -51,17 +44,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.core.authentication.AuthUserSummary
+import com.example.core.authentication.AuthValidators
 import com.example.core.design.LrErrorState
 import com.example.core.design.LrLoadingState
 import com.example.core.design.LrPrimaryButton
@@ -69,17 +60,15 @@ import com.example.core.design.LrSecondaryButton
 import com.example.core.design.LrTextInput
 import com.example.core.localization.AppLanguage
 import com.example.core.localization.LocalizedStrings
-import com.example.data.remote.ProfilePhotoManager
 import com.example.features.common.PersonalizedOnboardingDraft
+import com.example.features.profile.ProfileAvatarCircle
 import com.example.ui.theme.LocalLrColors
-import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PersonalizedOnboardingScreen(
     user: AuthUserSummary,
     initialLanguage: AppLanguage,
-    photoManager: ProfilePhotoManager,
     isSaving: Boolean,
     errorMessage: String?,
     onLanguagePreview: (AppLanguage) -> Unit,
@@ -87,56 +76,43 @@ fun PersonalizedOnboardingScreen(
     onComplete: (PersonalizedOnboardingDraft) -> Unit
 ) {
     val colors = LocalLrColors.current
-    val scope = rememberCoroutineScope()
 
     val guessedFirst = user.displayName?.trim()?.substringBefore(' ')?.take(40).orEmpty()
     val guessedLast = user.displayName?.trim()?.substringAfter(' ', "")?.take(40).orEmpty()
 
-    var step by rememberSaveable { mutableIntStateOf(0) } // 0..5 (6 steps)
-    var firstName by rememberSaveable { mutableStateOf(guessedFirst) }
-    var lastName by rememberSaveable { mutableStateOf(guessedLast) }
-    var ageEligible by rememberSaveable { mutableStateOf(false) }
-    var country by rememberSaveable { mutableStateOf("India") }
-    var stateOrRegion by rememberSaveable { mutableStateOf("") }
-    var cityOrTown by rememberSaveable { mutableStateOf("") }
-    var selectedLanguage by rememberSaveable { mutableStateOf(initialLanguage) }
-    var profession by rememberSaveable { mutableStateOf("") }
-    var discoverySource by rememberSaveable { mutableStateOf("") }
-    var privacyAcknowledged by rememberSaveable { mutableStateOf(false) }
-    var aiConsentGranted by rememberSaveable { mutableStateOf(false) }
-    var pendingPhotoBytes by remember { mutableStateOf<ByteArray?>(null) }
-    var photoStatusError by rememberSaveable { mutableStateOf<String?>(null) }
+    var step by rememberSaveable(user.uid) { mutableIntStateOf(0) } // 0..5 (6 steps)
+    // PII form fields held in volatile memory only (LR-SEC-010)
+    var firstName by remember(user.uid) { mutableStateOf(guessedFirst) }
+    var lastName by remember(user.uid) { mutableStateOf(guessedLast) }
+    var ageText by remember(user.uid) { mutableStateOf("") }
+    var country by remember(user.uid) { mutableStateOf("India") }
+    var stateOrRegion by remember(user.uid) { mutableStateOf("") }
+    var cityOrTown by remember(user.uid) { mutableStateOf("") }
+    var selectedLanguage by remember(user.uid) { mutableStateOf(initialLanguage) }
+    var profession by remember(user.uid) { mutableStateOf("") }
+    var discoverySource by remember(user.uid) { mutableStateOf("") }
+    var privacyAcknowledged by remember(user.uid) { mutableStateOf(false) }
+    var aiConsentGranted by remember(user.uid) { mutableStateOf(false) }
+
+    val (parsedAge, ageValidationError) = AuthValidators.validateAdultAgeYears(ageText)
+    val previewInitials = listOfNotNull(
+        firstName.trim().firstOrNull()?.uppercaseChar(),
+        lastName.trim().firstOrNull()?.uppercaseChar()
+    ).joinToString("").ifBlank { "LR" }
 
     val strings = LocalizedStrings.get(selectedLanguage)
-
-    val photoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                photoManager.decodeAndCompressFromUri(uri)
-                    .onSuccess { bytes ->
-                        pendingPhotoBytes = bytes
-                        photoStatusError = null
-                    }
-                    .onFailure { err ->
-                        photoStatusError = err.localizedMessage ?: "Unable to prepare selected photo."
-                    }
-            }
-        }
-    }
 
     if (step > 0 && !isSaving) {
         BackHandler { step-- }
     }
 
     val canAdvance = when (step) {
-        0 -> firstName.trim().isNotEmpty() && lastName.trim().isNotEmpty() && ageEligible
+        0 -> firstName.trim().isNotEmpty() && lastName.trim().isNotEmpty() && parsedAge != null
         1 -> country.trim().isNotEmpty() && stateOrRegion.trim().isNotEmpty()
         2 -> profession.trim().isNotEmpty()
         3 -> true // Discovery source is optional
         4 -> privacyAcknowledged
-        5 -> true
+        5 -> parsedAge != null && privacyAcknowledged
         else -> false
     }
 
@@ -211,7 +187,7 @@ fun PersonalizedOnboardingScreen(
                                 color = colors.primaryText
                             )
                             Text(
-                                text = "Used only to personalize your LR profile and safety experience.",
+                                text = "Used only to personalize your LR profile and verify minimum account age (18+).",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.secondaryText
                             )
@@ -220,60 +196,17 @@ fun PersonalizedOnboardingScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
-                                val previewBmp = remember(pendingPhotoBytes) {
-                                    pendingPhotoBytes?.let { bytes ->
-                                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                                    }
-                                }
-                                Surface(
-                                    shape = CircleShape,
-                                    color = colors.secondaryBackground,
-                                    border = BorderStroke(1.dp, colors.border),
-                                    modifier = Modifier.size(68.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        if (previewBmp != null) {
-                                            Image(
-                                                bitmap = previewBmp,
-                                                contentDescription = "Selected profile photo",
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .clip(CircleShape)
-                                            )
-                                        } else {
-                                            Icon(
-                                                imageVector = Icons.Outlined.PersonOutline,
-                                                contentDescription = null,
-                                                tint = colors.primaryText,
-                                                modifier = Modifier.size(28.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    LrSecondaryButton(
-                                        text = if (pendingPhotoBytes == null) "Add profile photo (optional)" else "Change photo",
-                                        icon = Icons.Outlined.PhotoCamera,
-                                        onClick = {
-                                            photoPicker.launch(
-                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                            )
-                                        },
-                                        testTag = "onboarding_photo_picker_button"
-                                    )
-                                    if (pendingPhotoBytes != null) {
-                                        TextButton(
-                                            onClick = { pendingPhotoBytes = null },
-                                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                                        ) {
-                                            Text("Remove photo", color = colors.mutedText)
-                                        }
-                                    }
-                                }
-                            }
-                            if (!photoStatusError.isNullOrBlank()) {
-                                Text(photoStatusError!!, style = MaterialTheme.typography.bodySmall, color = colors.secondaryText)
+                                ProfileAvatarCircle(
+                                    memoryAvatar = null,
+                                    initials = previewInitials,
+                                    sizeDp = 64
+                                )
+                                Text(
+                                    text = "Your monochrome initials avatar updates from your first and last name.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.secondaryText,
+                                    modifier = Modifier.weight(1f)
+                                )
                             }
 
                             LrTextInput(
@@ -288,29 +221,28 @@ fun PersonalizedOnboardingScreen(
                                 label = "Last name *",
                                 testTag = "onboarding_last_name_input"
                             )
-
-                            Row(
+                            OutlinedTextField(
+                                value = ageText,
+                                onValueChange = { input -> ageText = input.filter { it.isDigit() }.take(3) },
+                                label = { Text("Age in years (18–120) *") },
+                                placeholder = { Text("e.g., 28") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                isError = ageText.isNotEmpty() && ageValidationError != null,
+                                supportingText = if (ageText.isNotEmpty() && ageValidationError != null) {
+                                    { Text(ageValidationError, style = MaterialTheme.typography.bodySmall, color = colors.secondaryText) }
+                                } else null,
+                                shape = RoundedCornerShape(8.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = colors.primaryText,
+                                    unfocusedBorderColor = colors.border,
+                                    focusedTextColor = colors.primaryText,
+                                    unfocusedTextColor = colors.primaryText
+                                ),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .defaultMinSize(minHeight = 52.dp)
-                                    .clickable { ageEligible = !ageEligible },
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Checkbox(
-                                    checked = ageEligible,
-                                    onCheckedChange = { ageEligible = it },
-                                    colors = CheckboxDefaults.colors(
-                                        checkedColor = colors.primaryButton,
-                                        checkmarkColor = colors.primaryButtonText
-                                    ),
-                                    modifier = Modifier.testTag("onboarding_age_checkbox")
-                                )
-                                Text(
-                                    text = "I confirm I am 18+ years old (or using LR under parent/guardian guidance) *",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.primaryText
-                                )
-                            }
+                                    .testTag("onboarding_age_input")
+                            )
                         }
 
                         1 -> {
@@ -566,6 +498,7 @@ fun PersonalizedOnboardingScreen(
                                 color = colors.secondaryText
                             )
                             ReviewRow("Identity", "$firstName $lastName", onEdit = { step = 0 })
+                            ReviewRow("Age", "${parsedAge ?: 18} years", onEdit = { step = 0 })
                             ReviewRow("Location", listOf(cityOrTown, stateOrRegion, country).filter { it.isNotBlank() }.joinToString(", "), onEdit = { step = 1 })
                             ReviewRow("Language", "${selectedLanguage.nativeName} (${selectedLanguage.displayName})", onEdit = { step = 1 })
                             ReviewRow("Profession", profession, onEdit = { step = 2 })
@@ -600,12 +533,13 @@ fun PersonalizedOnboardingScreen(
                     onClick = {
                         if (step < 5) {
                             step++
-                        } else {
+                        } else if (parsedAge != null) {
                             onComplete(
                                 PersonalizedOnboardingDraft(
                                     firstName = firstName,
                                     lastName = lastName,
-                                    ageEligible = ageEligible,
+                                    age = parsedAge,
+                                    ageEligible = parsedAge >= AuthValidators.MIN_ADULT_AGE_YEARS,
                                     country = country,
                                     stateOrRegion = stateOrRegion,
                                     cityOrTown = cityOrTown,
@@ -613,8 +547,7 @@ fun PersonalizedOnboardingScreen(
                                     profession = profession,
                                     discoverySource = discoverySource,
                                     privacyAcknowledged = privacyAcknowledged,
-                                    aiConsentGranted = aiConsentGranted,
-                                    pendingPhotoBytes = pendingPhotoBytes
+                                    aiConsentGranted = aiConsentGranted
                                 )
                             )
                         }

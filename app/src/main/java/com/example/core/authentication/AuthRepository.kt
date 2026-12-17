@@ -10,6 +10,7 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
+import com.example.BuildConfig
 import com.example.R
 import com.example.core.firebase.FirebaseProvider
 import com.example.core.firebase.awaitResult
@@ -19,7 +20,6 @@ import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.FirebaseException
 import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.FirebaseTooManyRequestsException
-import com.google.firebase.auth.ActionCodeSettings
 import com.google.firebase.auth.AuthCredential
 import com.google.firebase.auth.EmailAuthProvider
 import com.google.firebase.auth.FirebaseAuth
@@ -27,7 +27,6 @@ import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
-import com.google.firebase.auth.OAuthProvider
 import com.google.firebase.auth.PhoneAuthCredential
 import com.google.firebase.auth.PhoneAuthOptions
 import com.google.firebase.auth.PhoneAuthProvider
@@ -69,18 +68,7 @@ data class AuthProviderReadiness(
     val statusDetail: String
 )
 
-object EmailLinkAuthValidator {
-    fun isAllowedContinueUrl(url: String): Boolean {
-        val trimmed = url.trim()
-        return trimmed.startsWith("https://") && trimmed.length in 12..512 && !trimmed.contains(" ")
-    }
-}
-
 class AuthRepository(private val appContext: Context) {
-
-    companion object {
-        const val DEFAULT_EMAIL_LINK_CONTINUE_URL = "https://gen-lang-client-0489032990.firebaseapp.com/__/auth/links"
-    }
 
     private val auth: FirebaseAuth
         get() = FirebaseProvider.auth(appContext)
@@ -246,15 +234,21 @@ class AuthRepository(private val appContext: Context) {
         }
     }
 
-    // ---- Phone Number SMS OTP Authentication ----
+    // ---- Phone Number SMS OTP Authentication (Deferred on Production Spark Tier; Debug Emulator Only) ----
 
     suspend fun startPhoneNumberVerification(
         activityContext: Context,
         phoneE164: String,
         forceResendingToken: PhoneAuthProvider.ForceResendingToken? = null
     ): PhoneCodeStartResult {
+        if (!BuildConfig.DEBUG || !FirebaseProvider.isAuthEmulatorConfigured()) {
+            return PhoneCodeStartResult.Failed(
+                message = "Mobile Number SMS OTP is deferred under LR's zero-cost Spark policy because live SMS delivery requires Firebase Blaze billing. Sign in with Google or Email & Password (dev testing is supported via Firebase Auth Emulator in debug builds).",
+                requiresConsoleActivation = false
+            )
+        }
         val activity = activityContext.findActivity()
-            ?: return PhoneCodeStartResult.Failed("Foreground screen required for SMS verification.")
+            ?: return PhoneCodeStartResult.Failed("Foreground screen required for debug SMS verification.")
         return suspendCancellableCoroutine { cont ->
             val callbacks = object : PhoneAuthProvider.OnVerificationStateChangedCallbacks() {
                 override fun onVerificationCompleted(credential: PhoneAuthCredential) {
@@ -484,114 +478,6 @@ class AuthRepository(private val appContext: Context) {
         }
     }
 
-    // ---- Microsoft OAuth (microsoft.com) Provider Readiness ----
-
-    suspend fun startSignInWithMicrosoft(activityContext: Context): AuthOperationOutcome {
-        val activity = activityContext.findActivity()
-            ?: return AuthOperationOutcome.Failure("Unable to locate foreground screen for Microsoft Sign-In.")
-        return try {
-            val pending = auth.pendingAuthResult
-            val result = if (pending != null) {
-                pending.awaitResult()
-            } else {
-                val provider = OAuthProvider.newBuilder("microsoft.com")
-                    .setScopes(listOf("User.Read"))
-                    .build()
-                auth.startActivityForSignInWithProvider(activity, provider).awaitResult()
-            }
-            val user = result.user?.toAuthSummary()
-                ?: return AuthOperationOutcome.Failure("Microsoft sign-in completed without a user profile.")
-            AuthOperationOutcome.Success(user)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            mapException(e)
-        }
-    }
-
-    suspend fun linkMicrosoftAccount(activityContext: Context): AuthOperationOutcome {
-        val activity = activityContext.findActivity()
-            ?: return AuthOperationOutcome.Failure("Unable to locate foreground screen.")
-        val user = auth.currentUser ?: return AuthOperationOutcome.RequiresRecentLogin("Sign in required.")
-        return try {
-            val provider = OAuthProvider.newBuilder("microsoft.com")
-                .setScopes(listOf("User.Read"))
-                .build()
-            val linked = user.startActivityForLinkWithProvider(activity, provider).awaitResult()
-            val summary = linked.user?.toAuthSummary()
-                ?: return AuthOperationOutcome.Failure("Microsoft linking incomplete.")
-            AuthOperationOutcome.Success(summary)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            mapException(e)
-        }
-    }
-
-    // ---- Passwordless Email-Link Authentication Readiness (Zero Dynamic Links) ----
-
-    fun buildEmailLinkActionCodeSettings(
-        continueUrl: String,
-        androidPackageName: String = appContext.packageName
-    ): ActionCodeSettings {
-        require(EmailLinkAuthValidator.isAllowedContinueUrl(continueUrl)) {
-            "Email-Link continueUrl must use HTTPS and contain no whitespace."
-        }
-        return ActionCodeSettings.newBuilder()
-            .setUrl(continueUrl.trim())
-            .setHandleCodeInApp(true)
-            .setAndroidPackageName(androidPackageName, true, null)
-            .build()
-    }
-
-    suspend fun sendSignInEmailLink(
-        email: String,
-        continueUrl: String = DEFAULT_EMAIL_LINK_CONTINUE_URL
-    ): AuthOperationOutcome {
-        if (!AuthValidators.isValidEmail(email)) {
-            return AuthOperationOutcome.Failure("Please enter a valid email address.")
-        }
-        if (!EmailLinkAuthValidator.isAllowedContinueUrl(continueUrl)) {
-            return AuthOperationOutcome.Failure(
-                "Passwordless email sign-in requires a verified HTTPS App Link domain in Firebase Console.",
-                requiresConsoleActivation = true
-            )
-        }
-        return try {
-            val settings = buildEmailLinkActionCodeSettings(continueUrl)
-            auth.sendSignInLinkToEmail(email.trim(), settings).awaitResult()
-            AuthOperationOutcome.VerificationEmailSent
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            mapException(e)
-        }
-    }
-
-    fun isSignInWithEmailLink(emailLink: String): Boolean {
-        if (emailLink.isBlank()) return false
-        return runCatching { auth.isSignInWithEmailLink(emailLink.trim()) }.getOrDefault(false)
-    }
-
-    suspend fun completeEmailLinkSignIn(email: String, emailLink: String): AuthOperationOutcome {
-        if (!AuthValidators.isValidEmail(email)) {
-            return AuthOperationOutcome.Failure("Please enter the email address used to request this link.")
-        }
-        if (!isSignInWithEmailLink(emailLink)) {
-            return AuthOperationOutcome.Failure("The provided link is not a valid sign-in link.")
-        }
-        return try {
-            val res = auth.signInWithEmailLink(email.trim(), emailLink.trim()).awaitResult()
-            val user = res.user?.toAuthSummary()
-                ?: return AuthOperationOutcome.Failure("Email-link sign-in completed without a user profile.")
-            AuthOperationOutcome.Success(user)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            mapException(e)
-        }
-    }
-
     fun getProviderReadinessCatalog(): List<AuthProviderReadiness> {
         val rc = com.example.core.firebase.RemoteConfigHelper.snapshot.value
         val hasWebClient = getWebClientId() != null
@@ -606,7 +492,7 @@ class AuthRepository(private val appContext: Context) {
                 },
                 freeTierCompatible = true,
                 statusDetail = if (hasWebClient) {
-                    "Configured via Credential Manager with Web OAuth client and SHA-1 fingerprint."
+                    "Active via Credential Manager with Web OAuth client and SHA-1 fingerprint."
                 } else {
                     "Requires default_web_client_id in Firebase Console."
                 }
@@ -620,42 +506,51 @@ class AuthRepository(private val appContext: Context) {
                     AuthProviderActivationState.PREPARED_REQUIRES_CONSOLE_SETUP
                 },
                 freeTierCompatible = true,
-                statusDetail = "Client flow and email_verified enforcement ready; enable Email/Password in Firebase Console."
-            ),
-            AuthProviderReadiness(
-                providerId = "microsoft.com",
-                displayName = "Microsoft Sign-In",
-                state = if (rc.microsoftAuthEnabled) {
-                    AuthProviderActivationState.ACTIVE_PROVISIONED
-                } else {
-                    AuthProviderActivationState.PREPARED_REQUIRES_CONSOLE_SETUP
-                },
-                freeTierCompatible = true,
-                statusDetail = "Prepared via OAuthProvider(\"microsoft.com\") with zero embedded secrets; requires Entra ID app registration + Firebase Console setup."
-            ),
-            AuthProviderReadiness(
-                providerId = "emailLink",
-                displayName = "Email-Link Passwordless",
-                state = if (rc.emailLinkAuthEnabled) {
-                    AuthProviderActivationState.ACTIVE_PROVISIONED
-                } else {
-                    AuthProviderActivationState.PREPARED_REQUIRES_CONSOLE_SETUP
-                },
-                freeTierCompatible = true,
-                statusDetail = "Prepared via ActionCodeSettings (no Dynamic Links); requires Firebase Console Email-Link activation and verified HTTPS App Link domain."
+                statusDetail = "Active client flow with email_verified enforcement; requires Email/Password toggle in Firebase Console."
             ),
             AuthProviderReadiness(
                 providerId = "phone",
                 displayName = "Mobile Number & SMS OTP",
-                state = if (rc.phoneOtpLiveSmsEnabled) {
-                    AuthProviderActivationState.ACTIVE_PROVISIONED
-                } else {
-                    AuthProviderActivationState.DEFERRED_BILLING_REQUIRED
-                },
+                state = AuthProviderActivationState.DEFERRED_BILLING_REQUIRED,
                 freeTierCompatible = false,
-                statusDetail = "Deferred for live SMS delivery to comply with zero-cost Spark policy (SMS pricing requires Blaze billing); testable in dev via test numbers or emulator."
+                statusDetail = "Deferred for production users under zero-cost Spark policy (live SMS requires Blaze billing); debug-emulator testing only."
             )
         )
+    }
+
+    /**
+     * Checks whether the signed-in user authenticated recently (default <= 5 minutes) before
+     * permitting irreversible mutations such as permanent account deletion (LR-SEC-002).
+     */
+    suspend fun hasRecentAuthentication(maxAgeSeconds: Long = 300L): Result<Boolean> {
+        val user = auth.currentUser ?: return Result.failure(IllegalStateException("Not authenticated."))
+        return try {
+            val tokenRes = user.getIdToken(false).awaitResult()
+            val rawAuthTs = tokenRes.authTimestamp
+            val authEpochSec = if (rawAuthTs > 10_000_000_000L) rawAuthTs / 1000L else rawAuthTs
+            val nowSec = System.currentTimeMillis() / 1000L
+            Result.success(authEpochSec > 0L && (nowSec - authEpochSec) <= maxAgeSeconds)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Forces a fresh user reload/token verification to detect revoked or disabled sessions early.
+     */
+    suspend fun verifyActiveSessionNotRevokedOrDisabled(): AuthOperationOutcome {
+        val user = auth.currentUser ?: return AuthOperationOutcome.RequiresRecentLogin("Sign in required.")
+        return try {
+            user.reload().awaitResult()
+            user.getIdToken(true).awaitResult()
+            AuthOperationOutcome.Success(user.toAuthSummary())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            mapException(e)
+        }
     }
 
     suspend fun verifyBeforeUpdateEmail(newEmail: String): AuthOperationOutcome {
@@ -732,9 +627,16 @@ class AuthRepository(private val appContext: Context) {
             )
         }
         if (e is FirebaseAuthException) {
-            if (e.errorCode == "ERROR_REQUIRES_RECENT_LOGIN") {
-                return AuthOperationOutcome.RequiresRecentLogin(
+            when (e.errorCode) {
+                "ERROR_REQUIRES_RECENT_LOGIN" -> return AuthOperationOutcome.RequiresRecentLogin(
                     "For your security, reauthenticate before completing this action."
+                )
+                "ERROR_USER_DISABLED" -> return AuthOperationOutcome.AccountDisabled(
+                    FirebaseProvider.classifyAuthException(e)
+                )
+                "ERROR_USER_TOKEN_EXPIRED",
+                "ERROR_INVALID_USER_TOKEN" -> return AuthOperationOutcome.RequiresRecentLogin(
+                    FirebaseProvider.classifyAuthException(e)
                 )
             }
             val (_, needsConsole) = FirebaseProvider.classifyRawAuthFailure(e.errorCode, e.localizedMessage)

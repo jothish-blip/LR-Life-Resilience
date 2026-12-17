@@ -25,7 +25,7 @@ class UniversalAnalysisCoordinator(
     private val context: Context,
     private val repository: LrRepository? = null,
     private val geminiEngine: GeminiSafetyEngine,
-    private val isAppCheckReady: () -> Boolean = { AppCheckHelper.isExternalAiPermitted() },
+    private val isAppCheckReady: suspend () -> Boolean = { AppCheckHelper.ensureValidAppCheckToken().isSuccess },
     private val isNetworkOnline: () -> Boolean = { ConnectivityHelper.isOnline(context) },
     private val onSaveResult: (suspend (AnalysisResult) -> Unit)? = null
 ) {

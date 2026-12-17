@@ -5,6 +5,8 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -18,8 +20,6 @@ import com.example.core.localization.AppLanguage
 import com.example.core.localization.LocalizedStrings
 import com.example.data.model.CloudSyncStatusBanner
 import com.example.data.model.CloudUserProfile
-import com.example.data.remote.AvatarUploadState
-import com.example.data.remote.ProfilePhotoManager
 import com.example.features.account.AccountDeletionScreen
 import com.example.features.authentication.AuthFlowRoot
 import com.example.features.common.AccountDeletionStatus
@@ -31,6 +31,7 @@ import com.example.ui.theme.LrTheme
 import com.example.ui.theme.ThemeMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -45,7 +46,7 @@ class LrComposeUiTest {
     val composeRule = createComposeRule()
 
     @Test
-    fun `auth welcome screen shows all three sign in options and emergency helpline`() {
+    fun `auth welcome screen shows approved sign in options recovery help and hides non-emulator phone auth`() {
         val strings = LocalizedStrings.get(AppLanguage.ENGLISH)
         composeRule.setContent {
             LrTheme(themeMode = ThemeMode.LIGHT) {
@@ -74,15 +75,55 @@ class LrComposeUiTest {
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("auth_google_signin_button").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("auth_phone_signin_button").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("auth_email_signin_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("auth_recovery_help_button").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("auth_emergency_button").performScrollTo().assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("auth_phone_signin_button").fetchSemanticsNodes().size)
     }
 
     @Test
-    fun `personalized onboarding completes all six steps and produces draft`() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val photoManager = ProfilePhotoManager(context)
+    fun `email registration enforces password confirmation mismatch before submission`() {
+        val strings = LocalizedStrings.get(AppLanguage.ENGLISH)
+        var registered = false
+        composeRule.setContent {
+            LrTheme(themeMode = ThemeMode.LIGHT) {
+                AuthFlowRoot(
+                    strings = strings,
+                    currentLanguage = AppLanguage.ENGLISH,
+                    sessionState = AuthSessionState.Unauthenticated(),
+                    authError = null,
+                    authInfoMessage = null,
+                    requiresConsoleSetup = false,
+                    onSelectLanguage = {},
+                    onClearMessages = {},
+                    onGoogleSignIn = {},
+                    onSendPhoneOtp = { _, _ -> },
+                    onVerifyPhoneOtp = {},
+                    onCancelPhoneVerification = {},
+                    onEmailSignIn = { _, _ -> },
+                    onEmailRegister = { _, _ -> registered = true },
+                    onSendPasswordReset = {},
+                    onResendEmailVerification = {},
+                    onCheckEmailVerified = {},
+                    onSignOut = {},
+                    onOpenEmergencyHelpline = {}
+                )
+            }
+        }
+        composeRule.onNodeWithTag("auth_email_signin_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("email_tab_register").performClick()
+        composeRule.onNodeWithTag("email_auth_email_input").performTextInput("user@example.com")
+        composeRule.onNodeWithTag("email_auth_password_input").performTextInput("StrongPass1")
+        composeRule.onNodeWithTag("email_auth_confirm_password_input").performTextInput("Mismatch1")
+        composeRule.onNodeWithTag("email_auth_submit_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Passwords do not match.").assertIsDisplayed()
+        assertEquals(false, registered)
+    }
+
+    @Test
+    fun `personalized onboarding enforces adult age 18 to 120 and completes all six steps`() {
         var capturedDraft: PersonalizedOnboardingDraft? = null
 
         composeRule.setContent {
@@ -90,7 +131,6 @@ class LrComposeUiTest {
                 PersonalizedOnboardingScreen(
                     user = AuthUserSummary(uid = "uid-test-1", email = "user@example.com"),
                     initialLanguage = AppLanguage.ENGLISH,
-                    photoManager = photoManager,
                     isSaving = false,
                     errorMessage = null,
                     onLanguagePreview = {},
@@ -100,11 +140,11 @@ class LrComposeUiTest {
             }
         }
 
-        // Step 1: Identity & age eligibility
+        // Step 1: Identity & numeric adult age
         composeRule.onNodeWithTag("onboarding_primary_button").assertIsNotEnabled()
         composeRule.onNodeWithTag("onboarding_first_name_input").performScrollTo().performTextInput("Asha")
         composeRule.onNodeWithTag("onboarding_last_name_input").performScrollTo().performTextInput("Rao")
-        composeRule.onNodeWithTag("onboarding_age_checkbox").performScrollTo().performClick()
+        composeRule.onNodeWithTag("onboarding_age_input").performScrollTo().performTextInput("28")
         composeRule.onNodeWithTag("onboarding_primary_button").assertIsEnabled().performClick()
 
         // Step 2: Location & language
@@ -130,6 +170,8 @@ class LrComposeUiTest {
 
         assertNotNull(capturedDraft)
         assertEquals("Asha", capturedDraft?.firstName)
+        assertEquals(28, capturedDraft?.age)
+        assertTrue(capturedDraft?.ageEligible == true)
         assertEquals("Telangana", capturedDraft?.stateOrRegion)
         assertEquals("Educator", capturedDraft?.profession)
     }
@@ -141,6 +183,8 @@ class LrComposeUiTest {
             uid = "uid-1",
             firstName = "Asha",
             lastName = "Rao",
+            age = 29,
+            ageEligible = true,
             stateOrRegion = "Telangana",
             profession = "Educator",
             onboardingCompleted = true
@@ -172,7 +216,7 @@ class LrComposeUiTest {
     }
 
     @Test
-    fun `profile screen and account deletion screen require DELETE keyword confirmation`() {
+    fun `profile screen hides internal UID and account deletion screen requires DELETE keyword confirmation`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val strings = LocalizedStrings.get(AppLanguage.ENGLISH)
         val user = AuthUserSummary(uid = "uid-del-1", email = "user@example.com", linkedProviderIds = listOf("password"))
@@ -180,6 +224,8 @@ class LrComposeUiTest {
             uid = "uid-del-1",
             firstName = "Asha",
             lastName = "Rao",
+            age = 29,
+            ageEligible = true,
             stateOrRegion = "Telangana",
             profession = "Educator",
             onboardingCompleted = true
@@ -195,13 +241,10 @@ class LrComposeUiTest {
                         user = user,
                         profile = profile,
                         memoryAvatar = null,
-                        avatarUploadState = AvatarUploadState.Idle,
                         syncBanner = CloudSyncStatusBanner.SYNCED,
-                        photoManager = ProfilePhotoManager(context),
                         saveNotice = null,
                         onClearSaveNotice = {},
-                        onSaveProfile = { _, _, _, _, _, _, _, _ -> },
-                        onUploadAvatarBytes = {},
+                        onSaveProfile = { _, _, _, _, _, _, _, _, _ -> },
                         onRemoveAvatar = {},
                         onOpenAccountSecurity = {},
                         onSignOut = {},
@@ -221,6 +264,7 @@ class LrComposeUiTest {
                 }
             }
         }
+        assertEquals(0, composeRule.onAllNodesWithText("Firebase UID: uid-del-1").fetchSemanticsNodes().size)
         composeRule.onNodeWithTag("profile_save_button").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("profile_delete_account_row").performScrollTo().performClick()
         composeRule.waitForIdle()

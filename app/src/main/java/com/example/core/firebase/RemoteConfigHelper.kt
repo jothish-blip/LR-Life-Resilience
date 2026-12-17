@@ -20,9 +20,7 @@ data class RemoteConfigSnapshot(
     val fallbackGeminiModel: String = GeminiModelConfig.FALLBACK_MODEL_NAME,
     val threatIntelEnabled: Boolean = false,
     val googleAuthEnabled: Boolean = true,
-    val emailPasswordAuthEnabled: Boolean = false,
-    val microsoftAuthEnabled: Boolean = false,
-    val emailLinkAuthEnabled: Boolean = false,
+    val emailPasswordAuthEnabled: Boolean = true,
     val phoneOtpLiveSmsEnabled: Boolean = false,
     val profilePhotoUploadEnabled: Boolean = false,
     val cloudFunctionsDeletionEnabled: Boolean = false,
@@ -40,7 +38,8 @@ data class RemoteConfigSnapshot(
  * Security invariants:
  * - Remote Config ONLY controls feature flags, allowlisted no-cost Gemini model names, and non-sensitive maintenance banners.
  * - Remote Config NEVER disables input sanitization, PII redaction, App Check attestation, Firebase UID isolation, or Firestore rules.
- * - Billable Spark-excluded features (profilePhotoUploadEnabled, cloudFunctionsDeletionEnabled, phoneOtpLiveSmsEnabled) default to false.
+ * - Billable Spark-excluded features (profilePhotoUploadEnabled, cloudFunctionsDeletionEnabled, phoneOtpLiveSmsEnabled)
+ *   are enforced strictly to false even if tampered values are fetched.
  */
 object RemoteConfigHelper {
 
@@ -51,8 +50,6 @@ object RemoteConfigHelper {
     const val KEY_THREAT_INTEL_ENABLED = "threat_intel_enabled"
     const val KEY_GOOGLE_AUTH_ENABLED = "google_auth_enabled"
     const val KEY_EMAIL_PASSWORD_AUTH_ENABLED = "email_password_auth_enabled"
-    const val KEY_MICROSOFT_AUTH_ENABLED = "microsoft_auth_enabled"
-    const val KEY_EMAIL_LINK_AUTH_ENABLED = "email_link_auth_enabled"
     const val KEY_PHONE_OTP_LIVE_SMS_ENABLED = "phone_otp_live_sms_enabled"
     const val KEY_PROFILE_PHOTO_UPLOAD_ENABLED = "profile_photo_upload_enabled"
     const val KEY_CLOUD_FUNCTIONS_DELETION_ENABLED = "cloud_functions_deletion_enabled"
@@ -75,9 +72,7 @@ object RemoteConfigHelper {
         KEY_FALLBACK_GEMINI_MODEL to GeminiModelConfig.FALLBACK_MODEL_NAME,
         KEY_THREAT_INTEL_ENABLED to false,
         KEY_GOOGLE_AUTH_ENABLED to true,
-        KEY_EMAIL_PASSWORD_AUTH_ENABLED to false,
-        KEY_MICROSOFT_AUTH_ENABLED to false,
-        KEY_EMAIL_LINK_AUTH_ENABLED to false,
+        KEY_EMAIL_PASSWORD_AUTH_ENABLED to true,
         KEY_PHONE_OTP_LIVE_SMS_ENABLED to false,
         KEY_PROFILE_PHOTO_UPLOAD_ENABLED to false,
         KEY_CLOUD_FUNCTIONS_DELETION_ENABLED to false,
@@ -119,8 +114,6 @@ object RemoteConfigHelper {
                     KEY_THREAT_INTEL_ENABLED to rc.getBoolean(KEY_THREAT_INTEL_ENABLED),
                     KEY_GOOGLE_AUTH_ENABLED to rc.getBoolean(KEY_GOOGLE_AUTH_ENABLED),
                     KEY_EMAIL_PASSWORD_AUTH_ENABLED to rc.getBoolean(KEY_EMAIL_PASSWORD_AUTH_ENABLED),
-                    KEY_MICROSOFT_AUTH_ENABLED to rc.getBoolean(KEY_MICROSOFT_AUTH_ENABLED),
-                    KEY_EMAIL_LINK_AUTH_ENABLED to rc.getBoolean(KEY_EMAIL_LINK_AUTH_ENABLED),
                     KEY_PHONE_OTP_LIVE_SMS_ENABLED to rc.getBoolean(KEY_PHONE_OTP_LIVE_SMS_ENABLED),
                     KEY_PROFILE_PHOTO_UPLOAD_ENABLED to rc.getBoolean(KEY_PROFILE_PHOTO_UPLOAD_ENABLED),
                     KEY_CLOUD_FUNCTIONS_DELETION_ENABLED to rc.getBoolean(KEY_CLOUD_FUNCTIONS_DELETION_ENABLED),
@@ -141,8 +134,8 @@ object RemoteConfigHelper {
 
     /**
      * Pure deterministic resolver enforcing model allowlists, Spark-safe defaults,
-     * and banner sanitization. Security invariants (redaction, App Check, UID isolation)
-     * are not configurable via Remote Config and are ignored if injected.
+     * and banner sanitization. Security invariants and zero-cost Spark locks cannot be
+     * bypassed via Remote Config overrides.
      */
     fun resolveSnapshot(
         rawValues: Map<String, Any?>,
@@ -184,12 +177,11 @@ object RemoteConfigHelper {
             fallbackGeminiModel = safeFallback,
             threatIntelEnabled = boolOrDefault(KEY_THREAT_INTEL_ENABLED, false),
             googleAuthEnabled = boolOrDefault(KEY_GOOGLE_AUTH_ENABLED, true),
-            emailPasswordAuthEnabled = boolOrDefault(KEY_EMAIL_PASSWORD_AUTH_ENABLED, false),
-            microsoftAuthEnabled = boolOrDefault(KEY_MICROSOFT_AUTH_ENABLED, false),
-            emailLinkAuthEnabled = boolOrDefault(KEY_EMAIL_LINK_AUTH_ENABLED, false),
-            phoneOtpLiveSmsEnabled = boolOrDefault(KEY_PHONE_OTP_LIVE_SMS_ENABLED, false),
-            profilePhotoUploadEnabled = boolOrDefault(KEY_PROFILE_PHOTO_UPLOAD_ENABLED, false),
-            cloudFunctionsDeletionEnabled = boolOrDefault(KEY_CLOUD_FUNCTIONS_DELETION_ENABLED, false),
+            emailPasswordAuthEnabled = boolOrDefault(KEY_EMAIL_PASSWORD_AUTH_ENABLED, true),
+            // Strictly locked to false on zero-cost Spark policy (LR-SEC-007 / LR-SEC-008)
+            phoneOtpLiveSmsEnabled = false,
+            profilePhotoUploadEnabled = false,
+            cloudFunctionsDeletionEnabled = false,
             maintenanceBanner = banner,
             minSupportedVersionCode = minVersion,
             lastFetchActivatedFromServer = activatedFromServer

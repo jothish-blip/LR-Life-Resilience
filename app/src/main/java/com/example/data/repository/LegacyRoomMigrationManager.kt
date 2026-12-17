@@ -9,24 +9,24 @@ import java.io.File
 
 sealed interface LegacyMigrationExecutionResult {
     data object NothingToMigrate : LegacyMigrationExecutionResult
-    data class MigratedAndWiped(val uploadedItems: Int) : LegacyMigrationExecutionResult
+    data class QuarantinedUnowned(val localItems: Int, val message: String) : LegacyMigrationExecutionResult
     data class DeletedWithoutUpload(val deletedItems: Int) : LegacyMigrationExecutionResult
     data class MigrationFailedPreservingLocal(val reason: String) : LegacyMigrationExecutionResult
 }
 
 /**
- * Isolated one-time helper that inspects pre-cloud local Room / legacy DataStore files ONLY when an
- * existing install upgraded to LR-C02.
+ * Isolated helper that inspects pre-cloud local Room / legacy DataStore files when an install
+ * has leftover local files prior to authenticated UID isolation.
  *
- * Security invariants:
- * - Never auto-associates or uploads local records on sign-in without explicit authenticated consent.
- * - Never opens or recreates `lr_safety_database.db` unless the file already exists on disk.
- * - Deletes the local Room DB and legacy `lr_preferences` DataStore ONLY after Firestore upload succeeds
- *   (or when the user explicitly declines migration and chooses deletion).
+ * Security invariants (LR-SEC-009):
+ * - Legacy pre-cloud Room tables have no verified Firebase owner UID on disk.
+ * - Therefore, legacy unowned local records are kept quarantined on device and are NEVER
+ *   uploaded into a signed-in user's Firebase account.
+ * - Users may explicitly delete legacy unowned data permanently from this device.
  */
 class LegacyRoomMigrationManager(
     private val appContext: Context,
-    private val cloudRepo: CloudUserRepository
+    @Suppress("UNUSED_PARAMETER") private val cloudRepo: CloudUserRepository
 ) {
     companion object {
         private const val LEGACY_DB_NAME = "lr_safety_database.db"
@@ -45,38 +45,19 @@ class LegacyRoomMigrationManager(
         return repo.getLegacyRecordSummary()
     }
 
-    suspend fun migrateWithConsent(uid: String): LegacyMigrationExecutionResult {
+    suspend fun migrateWithConsent(@Suppress("UNUSED_PARAMETER") uid: String): LegacyMigrationExecutionResult {
         if (!hasLegacyDatabaseFile()) return LegacyMigrationExecutionResult.NothingToMigrate
-        val db = LrDatabase.getInstance(appContext)
-        val repo = LrRepository(db, CryptoManager())
-        val summary = repo.getLegacyRecordSummary()
+        val summary = inspectLegacySummary()
         if (!summary.hasLegacyData) {
-            purgeLegacyLocalStores(repo)
+            val db = LrDatabase.getInstance(appContext)
+            purgeLegacyLocalStores(LrRepository(db, CryptoManager()))
             return LegacyMigrationExecutionResult.NothingToMigrate
         }
-
-        val analyses = repo.getAllLegacyAnalyses()
-        val contacts = repo.getAllLegacyContacts()
-        val checklists = repo.getAllLegacyChecklists()
-        val consents = repo.getAllLegacyConsents()
-
-        val uploadRes = cloudRepo.uploadMigratedLegacyRecords(
-            uid = uid,
-            analyses = analyses,
-            contacts = contacts,
-            checklists = checklists,
-            consents = consents
-        )
-        return uploadRes.fold(
-            onSuccess = { count ->
-                purgeLegacyLocalStores(repo)
-                LegacyMigrationExecutionResult.MigratedAndWiped(count)
-            },
-            onFailure = { err ->
-                LegacyMigrationExecutionResult.MigrationFailedPreservingLocal(
-                    err.localizedMessage ?: "Cloud upload failed; your legacy local data was preserved safely."
-                )
-            }
+        // LR-SEC-009: Unowned local records lack cryptographic/UID ownership metadata and
+        // must never be uploaded to an authenticated user's cloud account.
+        return LegacyMigrationExecutionResult.QuarantinedUnowned(
+            localItems = summary.totalCount,
+            message = "Unowned legacy local records remain isolated on device and cannot be uploaded into a cloud account. You can delete them permanently without uploading."
         )
     }
 
@@ -94,7 +75,7 @@ class LegacyRoomMigrationManager(
 
     private suspend fun purgeLegacyLocalStores(repo: LrRepository) {
         runCatching { repo.deleteAllLocalData(appContext) }
-        runCatching { LrDatabase.getInstance(appContext).close() }
+        runCatching { LrDatabase.closeAndResetInstance() }
         runCatching { appContext.deleteDatabase(LEGACY_DB_NAME) }
         runCatching {
             File(appContext.getDatabasePath(LEGACY_DB_NAME).absolutePath + "-wal").delete()

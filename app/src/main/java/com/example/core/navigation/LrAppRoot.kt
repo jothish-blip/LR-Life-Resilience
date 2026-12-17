@@ -47,8 +47,10 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.core.authentication.AuthSessionState
 import com.example.core.design.LrBottomNavigationBar
+import com.example.core.design.LrErrorState
 import com.example.core.design.LrLoadingState
 import com.example.core.design.LrNavDestination
+import com.example.core.design.LrSecondaryButton
 import com.example.core.localization.LocalizedStrings
 import com.example.domain.model.AnalysisType
 import com.example.features.account.AccountDeletionScreen
@@ -91,7 +93,6 @@ fun LrAppRoot(
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val cloudProfile by viewModel.cloudProfile.collectAsStateWithLifecycle()
     val memoryAvatar by viewModel.memoryAvatar.collectAsStateWithLifecycle()
-    val avatarUploadState by viewModel.avatarUploadState.collectAsStateWithLifecycle()
     val syncBanner by viewModel.syncBanner.collectAsStateWithLifecycle()
     val recentActivity by viewModel.recentActivity.collectAsStateWithLifecycle()
     val allActivity by viewModel.allActivity.collectAsStateWithLifecycle()
@@ -130,11 +131,12 @@ fun LrAppRoot(
 
         when (val session = sessionState) {
             is AuthSessionState.Initializing,
+            is AuthSessionState.AuthenticatedProfileLoading,
             is AuthSessionState.AccountDeletionInProgress -> {
-                val msg = if (session is AuthSessionState.AccountDeletionInProgress) {
-                    session.stageMessage
-                } else {
-                    "Verifying secure session..."
+                val msg = when (session) {
+                    is AuthSessionState.AccountDeletionInProgress -> session.stageMessage
+                    is AuthSessionState.AuthenticatedProfileLoading -> "Verifying your cloud profile..."
+                    else -> "Verifying secure session..."
                 }
                 Box(
                     modifier = Modifier
@@ -148,11 +150,43 @@ fun LrAppRoot(
                 }
             }
 
+            is AuthSessionState.ProfileLoadFailed -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(colors.primaryBackground)
+                        .safeDrawingPadding()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        modifier = Modifier.widthIn(max = 440.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        LrErrorState(
+                            title = "Could not load your account profile",
+                            message = session.reason,
+                            retryLabel = strings.authRetryProfileLoad,
+                            onRetry = { viewModel.retryLoadUserProfile() },
+                            modifier = Modifier.testTag("profile_load_failed_retry_button")
+                        )
+                        LrSecondaryButton(
+                            text = strings.logoutLabel,
+                            onClick = { viewModel.signOut() },
+                            modifier = Modifier.padding(top = 12.dp),
+                            testTag = "profile_load_failed_signout_button"
+                        )
+                    }
+                }
+            }
+
             is AuthSessionState.Unauthenticated,
             is AuthSessionState.Authenticating,
             is AuthSessionState.AwaitingPhoneVerification,
             is AuthSessionState.AwaitingEmailVerification,
-            is AuthSessionState.SessionExpiredOrRevoked -> {
+            is AuthSessionState.SessionExpiredOrRevoked,
+            is AuthSessionState.AccountDisabled,
+            is AuthSessionState.AuthUnavailable -> {
                 if (showUnauthEmergencyScreen) {
                     BackHandler { showUnauthEmergencyScreen = false }
                     Box(
@@ -197,7 +231,6 @@ fun LrAppRoot(
                     PersonalizedOnboardingScreen(
                         user = session.user,
                         initialLanguage = deviceSettings.language,
-                        photoManager = viewModel.photoManager,
                         isSaving = isSavingOnboarding,
                         errorMessage = authError,
                         onLanguagePreview = { viewModel.setLanguage(it) },
@@ -212,8 +245,8 @@ fun LrAppRoot(
                     if (legacySummary?.hasLegacyData == true) {
                         LegacyMigrationDialog(
                             summary = legacySummary!!,
-                            onConfirmUploadAndWipe = { viewModel.migrateLegacyDataWithConsent() },
-                            onDeleteWithoutUploading = { viewModel.deleteLegacyDataWithoutUpload() }
+                            onDeleteWithoutUploading = { viewModel.deleteLegacyDataWithoutUpload() },
+                            onDismissQuarantined = { viewModel.dismissLegacyDialog() }
                         )
                     }
 
@@ -379,15 +412,12 @@ fun LrAppRoot(
                                                     user = session.user,
                                                     profile = cloudProfile ?: session.profile,
                                                     memoryAvatar = memoryAvatar,
-                                                    avatarUploadState = avatarUploadState,
                                                     syncBanner = syncBanner,
-                                                    photoManager = viewModel.photoManager,
                                                     saveNotice = profileSaveNotice,
                                                     onClearSaveNotice = { viewModel.clearProfileSaveNotice() },
-                                                    onSaveProfile = { fn, ln, c, s, city, prof, disc, lang ->
-                                                        viewModel.updateProfileDetails(fn, ln, c, s, city, prof, disc, lang)
+                                                    onSaveProfile = { fn, ln, age, c, s, city, prof, disc, lang ->
+                                                        viewModel.updateProfileDetails(fn, ln, age, c, s, city, prof, disc, lang)
                                                     },
-                                                    onUploadAvatarBytes = { viewModel.uploadNewProfileAvatar(it) },
                                                     onRemoveAvatar = { viewModel.removeProfileAvatar() },
                                                     onOpenAccountSecurity = { navController.navigate(AccountSecurityRoute) },
                                                     onSignOut = { viewModel.signOut() },

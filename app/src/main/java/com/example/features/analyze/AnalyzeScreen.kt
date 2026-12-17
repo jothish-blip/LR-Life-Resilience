@@ -44,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -100,17 +101,17 @@ fun AnalyzeScreen(
     var selectedTypeName by rememberSaveable(initialType) {
         mutableStateOf(initialType?.name ?: "AUTO")
     }
-    var primaryInput by rememberSaveable(initialText) {
+    var primaryInput by remember(initialText) {
         mutableStateOf(initialText.orEmpty())
     }
-    var secondaryInput by rememberSaveable { mutableStateOf("") }
-    var headersInput by rememberSaveable { mutableStateOf("") }
-    var reviewedOcrText by rememberSaveable { mutableStateOf("") }
-    var validationError by rememberSaveable { mutableStateOf<String?>(null) }
+    var secondaryInput by remember { mutableStateOf("") }
+    var headersInput by remember { mutableStateOf("") }
+    var reviewedOcrText by remember { mutableStateOf("") }
+    var validationError by remember { mutableStateOf<String?>(null) }
     var showAiConsentDialog by rememberSaveable { mutableStateOf(false) }
     var showSensitiveWarningDialog by rememberSaveable { mutableStateOf(false) }
-    var detectedSensitiveLabels by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
-    var reviewableSanitizedPreview by rememberSaveable { mutableStateOf("") }
+    var detectedSensitiveLabels by remember { mutableStateOf<List<String>>(emptyList()) }
+    var reviewableSanitizedPreview by remember { mutableStateOf("") }
 
     LaunchedEffect(ocrResult) {
         if (ocrResult != null && ocrResult.errorMessage == null) {

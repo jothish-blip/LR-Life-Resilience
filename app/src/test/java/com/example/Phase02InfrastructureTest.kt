@@ -2,10 +2,8 @@ package com.example
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
-import com.example.core.authentication.AuthOperationOutcome
 import com.example.core.authentication.AuthProviderActivationState
 import com.example.core.authentication.AuthRepository
-import com.example.core.authentication.EmailLinkAuthValidator
 import com.example.core.firebase.FirebaseProvider
 import com.example.core.firebase.RemoteConfigHelper
 import com.example.core.security.AppCheckHelper
@@ -40,6 +38,7 @@ class Phase02InfrastructureTest {
         assertFalse(defaults.cloudFunctionsDeletionEnabled)
         assertFalse(defaults.phoneOtpLiveSmsEnabled)
         assertTrue(defaults.googleAuthEnabled)
+        assertTrue(defaults.emailPasswordAuthEnabled)
 
         val hardened = RemoteConfigHelper.resolveSnapshot(
             rawValues = mapOf(
@@ -80,39 +79,25 @@ class Phase02InfrastructureTest {
     }
 
     @Test
-    fun `auth repository validates HTTPS email-link settings and classifies provider readiness honestly`() = runTest {
+    fun `auth repository exposes approved provider readiness catalog and excludes unsupported providers`() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val repo = AuthRepository(context)
 
-        assertTrue(EmailLinkAuthValidator.isAllowedContinueUrl(AuthRepository.DEFAULT_EMAIL_LINK_CONTINUE_URL))
-        assertFalse(EmailLinkAuthValidator.isAllowedContinueUrl("http://insecure.example.com/link"))
-        assertFalse(EmailLinkAuthValidator.isAllowedContinueUrl("https://bad url/link"))
-
-        val actionSettings = repo.buildEmailLinkActionCodeSettings(AuthRepository.DEFAULT_EMAIL_LINK_CONTINUE_URL)
-        assertEquals(AuthRepository.DEFAULT_EMAIL_LINK_CONTINUE_URL, actionSettings.url)
-        assertTrue(actionSettings.canHandleCodeInApp())
-
-        val badEmailRes = repo.sendSignInEmailLink("invalid-email")
-        assertTrue(badEmailRes is AuthOperationOutcome.Failure)
-
-        val badLinkRes = repo.sendSignInEmailLink("user@example.com", "http://not-https.example.com")
-        assertTrue(badLinkRes is AuthOperationOutcome.Failure)
-        assertTrue((badLinkRes as AuthOperationOutcome.Failure).requiresConsoleActivation)
-
-        assertFalse(repo.isSignInWithEmailLink(""))
-
         val catalog = repo.getProviderReadinessCatalog()
-        assertEquals(5, catalog.size)
+        assertEquals(3, catalog.size)
         val google = catalog.first { it.providerId == "google.com" }
+        val password = catalog.first { it.providerId == "password" }
         val phone = catalog.first { it.providerId == "phone" }
-        val microsoft = catalog.first { it.providerId == "microsoft.com" }
-        val emailLink = catalog.first { it.providerId == "emailLink" }
 
         assertEquals(AuthProviderActivationState.ACTIVE_PROVISIONED, google.state)
+        assertTrue(google.freeTierCompatible)
+        assertEquals(AuthProviderActivationState.ACTIVE_PROVISIONED, password.state)
+        assertTrue(password.freeTierCompatible)
         assertEquals(AuthProviderActivationState.DEFERRED_BILLING_REQUIRED, phone.state)
         assertFalse(phone.freeTierCompatible)
-        assertTrue(microsoft.freeTierCompatible)
-        assertTrue(emailLink.freeTierCompatible)
+
+        assertFalse(catalog.any { it.providerId == "microsoft.com" })
+        assertFalse(catalog.any { it.providerId == "emailLink" })
     }
 
     @Test

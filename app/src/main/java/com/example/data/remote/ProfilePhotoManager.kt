@@ -120,6 +120,12 @@ class ProfilePhotoManager(private val appContext: Context) {
 
     suspend fun uploadAvatarBytes(uid: String, jpegBytes: ByteArray): Result<Pair<String, String>> {
         if (uid.isBlank()) return Result.failure(IllegalStateException("Sign in required."))
+        // LR-SEC-007: Enforce zero-cost Spark restriction inside the service itself
+        if (!com.example.core.firebase.RemoteConfigHelper.snapshot.value.profilePhotoUploadEnabled) {
+            val msg = "Cloud profile photo uploads are disabled under LR's zero-cost Spark configuration; using initials avatar."
+            _uploadState.value = AvatarUploadState.Error(msg, requiresConsoleStorage = true)
+            return Result.failure(UnsupportedOperationException(msg))
+        }
         activeOwnerUid = uid
         _uploadState.value = AvatarUploadState.Uploading(0.05f)
 

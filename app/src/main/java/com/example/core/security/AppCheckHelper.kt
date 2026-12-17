@@ -7,6 +7,7 @@ import android.util.Log
 import androidx.core.content.edit
 import com.example.BuildConfig
 import com.example.R
+import com.example.core.firebase.awaitResult
 import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
@@ -42,13 +43,60 @@ object AppCheckHelper {
         currentStatus = AppCheckStatus()
     }
 
+    internal fun setStatusForTest(status: AppCheckStatus) {
+        currentStatus = status
+    }
+
     fun isExternalAiPermitted(): Boolean {
         val status = currentStatus
+        if (!status.isProviderInstalled || !status.tokenAttestationVerified) return false
         return if (BuildConfig.DEBUG) {
-            status.isProviderInstalled && status.providerKind == AppCheckProviderKind.DEBUG
+            status.providerKind == AppCheckProviderKind.DEBUG
         } else {
-            status.isProviderInstalled &&
-                status.providerKind == AppCheckProviderKind.RECAPTCHA_ENTERPRISE
+            status.providerKind == AppCheckProviderKind.RECAPTCHA_ENTERPRISE
+        }
+    }
+
+    /**
+     * Verifies a live Firebase App Check attestation token (LR-SEC-005).
+     * Never logs the returned App Check token string.
+     */
+    suspend fun ensureValidAppCheckToken(forceRefresh: Boolean = false): Result<AppCheckStatus> {
+        val status = currentStatus
+        if (!status.isProviderInstalled) {
+            return Result.failure(IllegalStateException("App Check provider is not installed."))
+        }
+        return try {
+            val tokenResult = FirebaseAppCheck.getInstance().getAppCheckToken(forceRefresh).awaitResult()
+            val token = tokenResult.token
+            if (token.isBlank()) {
+                val failed = status.copy(
+                    tokenAttestationVerified = false,
+                    statusMessage = "App Check returned an empty attestation token."
+                )
+                currentStatus = failed
+                Result.failure(SecurityException("Empty App Check attestation token."))
+            } else {
+                val updated = status.copy(
+                    tokenAttestationVerified = true,
+                    statusMessage = if (status.providerKind == AppCheckProviderKind.DEBUG) {
+                        "Debug App Check token verified."
+                    } else {
+                        "Release App Check token verified."
+                    }
+                )
+                currentStatus = updated
+                Result.success(updated)
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val updated = status.copy(
+                tokenAttestationVerified = false,
+                statusMessage = "App Check token attestation failed (${e.javaClass.simpleName})."
+            )
+            currentStatus = updated
+            Result.failure(e)
         }
     }
 
@@ -82,7 +130,7 @@ object AppCheckHelper {
                     isProviderInstalled = true,
                     providerKind = AppCheckProviderKind.DEBUG,
                     tokenAttestationVerified = false,
-                    statusMessage = "Debug App Check provider installed (debug build only; token attestation not yet verified)."
+                    statusMessage = "Debug App Check provider installed (debug build only; token attestation pending)."
                 )
             } else {
                 val siteKey = runCatching { context.getString(R.string.recaptcha_site_key) }

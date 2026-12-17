@@ -23,8 +23,8 @@ service cloud.firestore {
     }
 
     function isAccountNotDeleting(uid) {
-      return !exists(/databases/$(database)/documents/users/$(uid)) ||
-        get(/databases/$(database)/documents/users/$(uid)).data.accountStatus != 'DELETING';
+      return existsAfter(/databases/$(database)/documents/users/$(uid)) &&
+        getAfter(/databases/$(database)/documents/users/$(uid)).data.accountStatus != 'DELETING';
     }
 
     function isNonEmptyString(val, maxLen) {
@@ -41,7 +41,7 @@ service cloud.firestore {
 
     function isValidUserProfile(data, uid) {
       return data.keys().hasOnly([
-        'uid', 'firstName', 'lastName', 'ageEligible', 'country',
+        'uid', 'firstName', 'lastName', 'age', 'ageEligible', 'country',
         'stateOrRegion', 'cityOrTown', 'preferredLanguage', 'profession',
         'discoverySource', 'photoStoragePath', 'photoDownloadUrl',
         'linkedProviders', 'onboardingCompleted', 'privacyAcknowledged',
@@ -49,7 +49,7 @@ service cloud.firestore {
         'createdAt', 'updatedAt'
       ]) &&
       data.keys().hasAll([
-        'uid', 'firstName', 'lastName', 'ageEligible', 'country',
+        'uid', 'firstName', 'lastName', 'age', 'ageEligible', 'country',
         'stateOrRegion', 'preferredLanguage', 'profession',
         'onboardingCompleted', 'privacyAcknowledged', 'aiConsentGranted',
         'accountStatus', 'schemaVersion', 'createdAt', 'updatedAt'
@@ -57,6 +57,9 @@ service cloud.firestore {
       data.uid == uid &&
       isNonEmptyString(data.firstName, 80) &&
       isNonEmptyString(data.lastName, 80) &&
+      data.age is int &&
+      data.age >= 18 &&
+      data.age <= 120 &&
       data.ageEligible == true &&
       isNonEmptyString(data.country, 80) &&
       isNonEmptyString(data.stateOrRegion, 80) &&

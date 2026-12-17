@@ -37,7 +37,8 @@ data class CloudUserProfile(
     val uid: String = "",
     val firstName: String = "",
     val lastName: String = "",
-    val ageEligible: Boolean = false,
+    val age: Int = 18,
+    val ageEligible: Boolean = true,
     val country: String = "India",
     val stateOrRegion: String = "",
     val cityOrTown: String? = null,
@@ -69,7 +70,8 @@ data class CloudUserProfile(
         put("uid", uid)
         put("firstName", firstName.trim().take(80))
         put("lastName", lastName.trim().take(80))
-        put("ageEligible", ageEligible)
+        put("age", age)
+        put("ageEligible", age >= 18 && ageEligible)
         put("country", country.trim().take(80))
         put("stateOrRegion", stateOrRegion.trim().take(80))
         put("cityOrTown", cityOrTown?.trim()?.take(80)?.takeIf { it.isNotBlank() })
@@ -96,11 +98,14 @@ data class CloudUserProfile(
             val providers = (data["linkedProviders"] as? List<*>)
                 ?.mapNotNull { it as? String }
                 .orEmpty()
+            val eligible = (data["ageEligible"] as? Boolean) ?: false
+            val parsedAge = (data["age"] as? Number)?.toInt() ?: if (eligible) 18 else 0
             return CloudUserProfile(
                 uid = (data["uid"] as? String).orEmpty().ifBlank { doc.id },
                 firstName = (data["firstName"] as? String).orEmpty(),
                 lastName = (data["lastName"] as? String).orEmpty(),
-                ageEligible = (data["ageEligible"] as? Boolean) ?: false,
+                age = parsedAge,
+                ageEligible = eligible && parsedAge >= 18,
                 country = (data["country"] as? String).orEmpty().ifBlank { "India" },
                 stateOrRegion = (data["stateOrRegion"] as? String).orEmpty(),
                 cityOrTown = data["cityOrTown"] as? String,
@@ -419,6 +424,15 @@ data class CloudConsentRecord(
     )
 
     companion object {
+        fun toCreateMap(consentType: String, granted: Boolean, policyVersion: String = "2.0"): Map<String, Any> = mapOf(
+            "consentType" to consentType.take(64),
+            "granted" to granted,
+            "policyVersion" to policyVersion.take(20),
+            "recordedAt" to System.currentTimeMillis(),
+            "schemaVersion" to CURRENT_CLOUD_SCHEMA_VERSION,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+
         fun fromSnapshot(doc: DocumentSnapshot): CloudConsentRecord? {
             if (!doc.exists()) return null
             val data = doc.getData(DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) ?: return null
@@ -503,6 +517,15 @@ data class CloudNotificationRecord(
     @ServerTimestamp val createdAt: Timestamp? = null
 ) {
     companion object {
+        fun toCreateMap(title: String, body: String, category: String = "SECURITY"): Map<String, Any> = mapOf(
+            "title" to title.take(120),
+            "body" to body.take(500),
+            "category" to category.take(40),
+            "read" to false,
+            "schemaVersion" to CURRENT_CLOUD_SCHEMA_VERSION,
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+
         fun fromSnapshot(doc: DocumentSnapshot): CloudNotificationRecord? {
             if (!doc.exists()) return null
             val data = doc.getData(DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) ?: return null

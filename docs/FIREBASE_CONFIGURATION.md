@@ -22,6 +22,7 @@ This document details the provisioned Firebase infrastructure, Remote Config saf
 
 All runtime Firebase SDK entry points flow through `com.example.core.firebase.FirebaseProvider`:
 - `FirebaseProvider.firestore(context)` resolves `FirebaseFirestore.getInstance(dbId)` using `R.string.firestore_database_id` and configures **`MemoryCacheSettings`** (persistent disk SQLite caching disabled).
+- `FirebaseProvider.terminateAndClearFirestoreCache(context)` deterministically terminates the active Firestore client (with bounded `withTimeoutOrNull(2_000L)`) and clears persistence/singleton handles during sign-out or account deletion.
 - Default `(default)` database calls (`FirebaseFirestore.getInstance()`, `Firebase.firestore`) and `PersistentCacheSettings` are strictly prohibited across `app/src/main/`.
 - `FirebaseProvider.configureEmulatorForDebugOnly(...)` blocks non-debug builds and accepts only loopback hosts (`127.0.0.1`, `localhost`, `10.0.2.2`), never auto-enabling in release builds.
 
@@ -31,11 +32,10 @@ All runtime Firebase SDK entry points flow through `com.example.core.firebase.Fi
 
 - Managed via `com.google.firebase:firebase-config` (`DEFAULT_VALUES` + 12-hour release fetch interval `43,200s`; `300s` debug).
 - **Spark-Safe Feature Flags**:
-  - `cloud_sync_enabled = true`, `ai_assisted_feature_flag = true`, `google_auth_enabled = true`
-  - `profile_photo_upload_enabled = false` (Storage deferred; initials avatar fallback)
-  - `cloud_functions_deletion_enabled = false` (Functions deferred; client recursive Firestore + Auth deletion)
-  - `phone_otp_live_sms_enabled = false` (live SMS OTP deferred for Blaze billing)
-  - `email_password_auth_enabled = false`, `microsoft_auth_enabled = false`, `email_link_auth_enabled = false` (awaiting Firebase Console toggle)
+  - `cloud_sync_enabled = true`, `ai_assisted_feature_flag = true`, `google_auth_enabled = true`, `email_password_auth_enabled = true`
+  - `profile_photo_upload_enabled = false` (Storage excluded; monochrome initials avatars)
+  - `cloud_functions_deletion_enabled = false` (Functions excluded; verified client recursive Firestore + Auth deletion)
+  - `phone_otp_live_sms_enabled = false` (live SMS OTP excluded under zero-cost Spark policy; Phone OTP restricted to debug Auth Emulator only)
 - **Security-Override Immunity**: Only allowlisted free-tier Gemini models (`gemini-4-hydrogen`, `gemini-3.5-flash-lite`) are accepted; Remote Config can never disable redaction, App Check, UID isolation, or Firestore security rules.
 
 ---
@@ -52,6 +52,6 @@ All runtime Firebase SDK entry points flow through `com.example.core.firebase.Fi
 | Component | Current Status | Notes |
 |---|---|---|
 | Firebase Project, Named DB, AI Logic, Google Sign-In OAuth, Remote Config SDK | **Provisioned & active (No-Cost)** | Configured in `google-services.json`, `firebase_applet_config.xml`, and `RemoteConfigHelper`. |
-| Firestore Security Rules (`firestore.rules`) | **Hardened & Deployed Live** | Deployed to `ai-studio-android-lr-817b442a-fef0-47ef-acc1-e9dc0bd794ad` via `DeployRules`; verified `20/20` on emulator. |
-| Email/Password, Microsoft (`microsoft.com`), Email-Link Auth | **Client prepared; Console activation needed** | Zero-cost on Spark; enable in Firebase Console (+ Entra ID for Microsoft & HTTPS App Link domain for Email-Link). |
-| Phone Live SMS OTP, Cloud Storage (`storage.rules`), Cloud Functions (`deleteUserAccountData`) | **Deferred (Blaze billing excluded in Phase 02)** | Safely gated off via `RemoteConfigHelper` defaults (`false`); initials avatar & verified client deletion active. |
+| Firestore Security Rules (`firestore.rules`) | **Hardened & Deployed Live** | Deployed to `ai-studio-android-lr-817b442a-fef0-47ef-acc1-e9dc0bd794ad` via `DeployRules`; verified `22/22` on emulator. |
+| Email/Password (`password`) | **Active Client Flow (Console toggle verify)** | Zero-cost on Spark; verify Email/Password sign-in provider is toggled ON in Firebase Console. |
+| Phone Live SMS OTP, Cloud Storage (`storage.rules`), Cloud Functions (`deleteUserAccountData`) | **Excluded (Zero-Cost Spark Policy)** | Disabled/omitted in production flows; initials avatar, debug-emulator Phone OTP, and verified client deletion active. |

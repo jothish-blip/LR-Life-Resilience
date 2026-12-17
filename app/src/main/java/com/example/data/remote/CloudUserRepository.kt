@@ -26,6 +26,7 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -37,6 +38,12 @@ sealed interface CloudStreamState<out T> {
     data object Loading : CloudStreamState<Nothing>
     data class Ready<T>(val data: T, val syncBanner: CloudSyncStatusBanner = CloudSyncStatusBanner.SYNCED) : CloudStreamState<T>
     data class Error(val message: String, val isPermissionDenied: Boolean = false) : CloudStreamState<Nothing>
+}
+
+sealed interface ProfileFetchResult {
+    data class Found(val profile: CloudUserProfile) : ProfileFetchResult
+    data object NotCreatedYet : ProfileFetchResult
+    data class Failure(val error: Throwable) : ProfileFetchResult
 }
 
 class CloudUserRepository(private val appContext: Context) {
@@ -70,15 +77,24 @@ class CloudUserRepository(private val appContext: Context) {
 
     // ---- Profile ----
 
-    suspend fun fetchUserProfile(uid: String): Result<CloudUserProfile?> {
+    suspend fun fetchUserProfileDetailed(uid: String): ProfileFetchResult {
         return try {
             val snap = userDoc(uid).get().awaitResult()
-            Result.success(CloudUserProfile.fromSnapshot(snap))
+            val profile = CloudUserProfile.fromSnapshot(snap)
+            if (profile != null) ProfileFetchResult.Found(profile) else ProfileFetchResult.NotCreatedYet
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             FirebaseProvider.handleFirestoreError(e, OperationType.READ, "users/$uid")
-            Result.failure(e)
+            ProfileFetchResult.Failure(e)
+        }
+    }
+
+    suspend fun fetchUserProfile(uid: String): Result<CloudUserProfile?> {
+        return when (val detailed = fetchUserProfileDetailed(uid)) {
+            is ProfileFetchResult.Found -> Result.success(detailed.profile)
+            ProfileFetchResult.NotCreatedYet -> Result.success(null)
+            is ProfileFetchResult.Failure -> Result.failure(detailed.error)
         }
     }
 
@@ -104,6 +120,40 @@ class CloudUserRepository(private val appContext: Context) {
                     )
                 )
             }
+
+    /**
+     * Atomically creates/completes onboarding across profile, preferences, consents, and welcome
+     * notification in a single Firestore WriteBatch (LR-SEC-012).
+     */
+    suspend fun completeOnboardingAtomically(
+        uid: String,
+        profile: CloudUserProfile,
+        preferences: CloudUserPreferences,
+        privacyConsentGranted: Boolean,
+        aiConsentGranted: Boolean,
+        welcomeTitle: String,
+        welcomeBody: String
+    ): Result<Unit> {
+        return try {
+            val batch = db.batch()
+            val cleanProfile = profile.copy(uid = uid, onboardingCompleted = true, accountStatus = "ACTIVE")
+            batch.set(userDoc(uid), cleanProfile.toCreateMap())
+            batch.set(prefsDoc(uid), preferences.toWriteMap())
+            val privacyDoc = consentsCol(uid).document("privacy_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}")
+            batch.set(privacyDoc, CloudConsentRecord.toCreateMap("PRIVACY_DISCLOSURE", privacyConsentGranted, "2.0"))
+            val aiDoc = consentsCol(uid).document("ai_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}")
+            batch.set(aiDoc, CloudConsentRecord.toCreateMap("EXTERNAL_GEMINI_AI", aiConsentGranted, "2.0"))
+            val notifDoc = notificationsCol(uid).document(UUID.randomUUID().toString())
+            batch.set(notifDoc, CloudNotificationRecord.toCreateMap(welcomeTitle, welcomeBody, "ACCOUNT"))
+            batch.commit().awaitResult()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirebaseProvider.handleFirestoreError(e, OperationType.WRITE, "users/$uid/onboarding_batch")
+            Result.failure(e)
+        }
+    }
 
     suspend fun saveUserProfile(uid: String, profile: CloudUserProfile): Result<Unit> {
         return try {
@@ -569,18 +619,28 @@ class CloudUserRepository(private val appContext: Context) {
         }
     }
 
-    // ---- Recursive Client Fallback Deletion ----
+    // ---- Verified Client Recursive Account Deletion (LR-SEC-002 / LR-SEC-003) ----
 
+    /**
+     * Fails closed if the deletion lock cannot be applied or confirmed on the server.
+     */
     suspend fun markAccountDeleting(uid: String): Result<Unit> {
         return try {
-            val snap = userDoc(uid).get().awaitResult()
+            val snap = userDoc(uid).get(Source.SERVER).awaitResult()
             if (snap.exists()) {
-                userDoc(uid).update(
-                    mapOf(
-                        "accountStatus" to "DELETING",
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).awaitResult()
+                val status = snap.getString("accountStatus")
+                if (status != "DELETING") {
+                    userDoc(uid).update(
+                        mapOf(
+                            "accountStatus" to "DELETING",
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).awaitResult()
+                    val verified = userDoc(uid).get(Source.SERVER).awaitResult()
+                    if (verified.exists() && verified.getString("accountStatus") != "DELETING") {
+                        return Result.failure(IllegalStateException("Could not confirm account DELETING state on server."))
+                    }
+                }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -602,11 +662,22 @@ class CloudUserRepository(private val appContext: Context) {
             userDoc(uid).collection("preferences") to "users/$uid/preferences"
         )
         return try {
-            runCatching { markAccountDeleting(uid) }
+            markAccountDeleting(uid).getOrThrow()
             for ((col, path) in collections) {
                 deleteEntireCollection(col, path).getOrThrow()
+                val remaining = col.limit(1).get(Source.SERVER).awaitResult()
+                if (!remaining.isEmpty) {
+                    return Result.failure(IllegalStateException("Incomplete deletion verified in $path."))
+                }
             }
-            userDoc(uid).delete().awaitResult()
+            val rootCheck = userDoc(uid).get(Source.SERVER).awaitResult()
+            if (rootCheck.exists()) {
+                userDoc(uid).delete().awaitResult()
+            }
+            val finalRootCheck = userDoc(uid).get(Source.SERVER).awaitResult()
+            if (finalRootCheck.exists()) {
+                return Result.failure(IllegalStateException("User profile still exists on server after deletion."))
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -621,10 +692,11 @@ class CloudUserRepository(private val appContext: Context) {
         path: String
     ): Result<Unit> {
         return try {
-            val docs = colRef.get().awaitResult().documents
-            docs.chunked(400).forEach { chunk ->
+            while (true) {
+                val snap = colRef.limit(400).get(Source.SERVER).awaitResult()
+                if (snap.isEmpty) break
                 val batch = db.batch()
-                chunk.forEach { batch.delete(it.reference) }
+                snap.documents.forEach { batch.delete(it.reference) }
                 batch.commit().awaitResult()
             }
             Result.success(Unit)

@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.HealthAndSafety
+import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MarkEmailRead
 import androidx.compose.material.icons.outlined.PhoneAndroid
@@ -46,16 +47,17 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.core.authentication.AuthSessionState
 import com.example.core.authentication.AuthValidators
 import com.example.core.design.LrErrorState
@@ -65,6 +67,7 @@ import com.example.core.design.LrSecondaryButton
 import com.example.core.design.LrTextInput
 import com.example.core.design.LrTopBar
 import com.example.core.design.LrWordmark
+import com.example.core.firebase.FirebaseProvider
 import com.example.core.localization.AppLanguage
 import com.example.core.localization.LrStrings
 import com.example.ui.theme.LocalLrColors
@@ -73,7 +76,8 @@ import kotlinx.coroutines.delay
 private enum class AuthSubScreen {
     WELCOME,
     PHONE_ENTRY,
-    EMAIL_AUTH
+    EMAIL_AUTH,
+    ACCOUNT_RECOVERY
 }
 
 @Composable
@@ -100,6 +104,7 @@ fun AuthFlowRoot(
 ) {
     val colors = LocalLrColors.current
     var subScreen by rememberSaveable { mutableStateOf(AuthSubScreen.WELCOME) }
+    val showDevEmulatorPhone = BuildConfig.DEBUG && FirebaseProvider.isAuthEmulatorConfigured()
 
     when (sessionState) {
         is AuthSessionState.Authenticating -> {
@@ -120,19 +125,21 @@ fun AuthFlowRoot(
         }
 
         is AuthSessionState.AwaitingPhoneVerification -> {
-            BackHandler { onCancelPhoneVerification() }
-            PhoneOtpVerificationScreen(
-                phoneE164 = sessionState.phoneE164,
-                resendAvailableAtEpochMs = sessionState.resendAvailableAtEpochMs,
-                errorMessage = authError,
-                onVerifyCode = onVerifyPhoneOtp,
-                onResendCode = { onSendPhoneOtp(sessionState.phoneE164, true) },
-                onEditNumber = {
-                    onCancelPhoneVerification()
-                    subScreen = AuthSubScreen.PHONE_ENTRY
-                }
-            )
-            return
+            if (showDevEmulatorPhone) {
+                BackHandler { onCancelPhoneVerification() }
+                PhoneOtpVerificationScreen(
+                    phoneE164 = sessionState.phoneE164,
+                    resendAvailableAtEpochMs = sessionState.resendAvailableAtEpochMs,
+                    errorMessage = authError,
+                    onVerifyCode = onVerifyPhoneOtp,
+                    onResendCode = { onSendPhoneOtp(sessionState.phoneE164, true) },
+                    onEditNumber = {
+                        onCancelPhoneVerification()
+                        subScreen = AuthSubScreen.PHONE_ENTRY
+                    }
+                )
+                return
+            }
         }
 
         is AuthSessionState.AwaitingEmailVerification -> {
@@ -150,7 +157,7 @@ fun AuthFlowRoot(
         else -> {}
     }
 
-    if (subScreen == AuthSubScreen.PHONE_ENTRY) {
+    if (subScreen == AuthSubScreen.PHONE_ENTRY && showDevEmulatorPhone) {
         BackHandler {
             onClearMessages()
             subScreen = AuthSubScreen.WELCOME
@@ -189,6 +196,37 @@ fun AuthFlowRoot(
                 subScreen = AuthSubScreen.WELCOME
                 onGoogleSignIn()
             },
+            onOpenRecoveryHelp = {
+                onClearMessages()
+                subScreen = AuthSubScreen.ACCOUNT_RECOVERY
+            },
+            onBack = {
+                onClearMessages()
+                subScreen = AuthSubScreen.WELCOME
+            }
+        )
+        return
+    }
+
+    if (subScreen == AuthSubScreen.ACCOUNT_RECOVERY) {
+        BackHandler {
+            onClearMessages()
+            subScreen = AuthSubScreen.WELCOME
+        }
+        AccountRecoveryScreen(
+            strings = strings,
+            errorMessage = authError,
+            infoMessage = authInfoMessage,
+            onSendPasswordReset = onSendPasswordReset,
+            onOpenEmailSignIn = {
+                onClearMessages()
+                subScreen = AuthSubScreen.EMAIL_AUTH
+            },
+            onTryGoogleSignIn = {
+                onClearMessages()
+                subScreen = AuthSubScreen.WELCOME
+                onGoogleSignIn()
+            },
             onBack = {
                 onClearMessages()
                 subScreen = AuthSubScreen.WELCOME
@@ -200,6 +238,8 @@ fun AuthFlowRoot(
     // Welcome & Auth Provider Selection
     val unauthNotice = (sessionState as? AuthSessionState.Unauthenticated)?.noticeMessage
         ?: (sessionState as? AuthSessionState.SessionExpiredOrRevoked)?.reason
+        ?: (sessionState as? AuthSessionState.AccountDisabled)?.reason
+        ?: (sessionState as? AuthSessionState.AuthUnavailable)?.reason
 
     Box(
         modifier = Modifier
@@ -295,17 +335,6 @@ fun AuthFlowRoot(
             )
 
             LrSecondaryButton(
-                text = strings.authContinuePhone,
-                icon = Icons.Outlined.PhoneAndroid,
-                onClick = {
-                    onClearMessages()
-                    subScreen = AuthSubScreen.PHONE_ENTRY
-                },
-                modifier = Modifier.fillMaxWidth(),
-                testTag = "auth_phone_signin_button"
-            )
-
-            LrSecondaryButton(
                 text = strings.authContinueEmail,
                 icon = Icons.Outlined.Email,
                 onClick = {
@@ -315,6 +344,37 @@ fun AuthFlowRoot(
                 modifier = Modifier.fillMaxWidth(),
                 testTag = "auth_email_signin_button"
             )
+
+            if (showDevEmulatorPhone) {
+                LrSecondaryButton(
+                    text = "Dev Only: ${strings.authContinuePhone} (Emulator)",
+                    icon = Icons.Outlined.PhoneAndroid,
+                    onClick = {
+                        onClearMessages()
+                        subScreen = AuthSubScreen.PHONE_ENTRY
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    testTag = "auth_phone_signin_button"
+                )
+            }
+
+            TextButton(
+                onClick = {
+                    onClearMessages()
+                    subScreen = AuthSubScreen.ACCOUNT_RECOVERY
+                },
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("auth_recovery_help_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.HelpOutline,
+                    contentDescription = null,
+                    tint = colors.primaryText
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(strings.authAccountRecovery, color = colors.primaryText)
+            }
 
             HorizontalDivider(thickness = 1.dp, color = colors.border)
 
@@ -363,8 +423,8 @@ private fun PhoneEntryScreen(
     onBack: () -> Unit
 ) {
     val colors = LocalLrColors.current
-    var countryCode by rememberSaveable { mutableStateOf("+91") }
-    var phoneDigits by rememberSaveable { mutableStateOf("") }
+    var countryCode by remember { mutableStateOf("+91") }
+    var phoneDigits by remember { mutableStateOf("") }
 
     Column(
         modifier = Modifier
@@ -372,7 +432,7 @@ private fun PhoneEntryScreen(
             .background(colors.primaryBackground)
             .safeDrawingPadding()
     ) {
-        LrTopBar(title = "Mobile Number Sign-In", onBack = onBack)
+        LrTopBar(title = "Mobile Number Sign-In (Dev Emulator)", onBack = onBack)
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -382,12 +442,12 @@ private fun PhoneEntryScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text(
-                text = "Enter your mobile number",
+                text = "Enter emulator mobile number",
                 style = MaterialTheme.typography.headlineMedium,
                 color = colors.primaryText
             )
             Text(
-                text = "We will send a one-time SMS verification code via Firebase Authentication. LR never shares your number.",
+                text = "Available only against a configured local Firebase Auth Emulator in debug builds.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.secondaryText
             )
@@ -423,18 +483,16 @@ private fun PhoneEntryScreen(
 
             if (!errorMessage.isNullOrBlank()) {
                 LrErrorState(
-                    title = if (requiresConsoleSetup) "Phone Auth not enabled in Firebase Console" else "Cannot send verification code",
+                    title = if (requiresConsoleSetup) "Phone Auth not enabled" else "Cannot send verification code",
                     message = errorMessage
                 )
-                if (requiresConsoleSetup) {
-                    LrSecondaryButton(
-                        text = "Continue with Google Sign-In instead",
-                        icon = Icons.Outlined.AccountCircle,
-                        onClick = onUseGoogleInstead,
-                        modifier = Modifier.fillMaxWidth(),
-                        testTag = "phone_fallback_google_button"
-                    )
-                }
+                LrSecondaryButton(
+                    text = "Continue with Google Sign-In instead",
+                    icon = Icons.Outlined.AccountCircle,
+                    onClick = onUseGoogleInstead,
+                    modifier = Modifier.fillMaxWidth(),
+                    testTag = "phone_fallback_google_button"
+                )
             }
 
             LrPrimaryButton(
@@ -458,8 +516,8 @@ private fun PhoneOtpVerificationScreen(
     onEditNumber: () -> Unit
 ) {
     val colors = LocalLrColors.current
-    var otpCode by rememberSaveable { mutableStateOf("") }
-    var remainingSeconds by rememberSaveable(resendAvailableAtEpochMs) {
+    var otpCode by remember { mutableStateOf("") }
+    var remainingSeconds by remember(resendAvailableAtEpochMs) {
         mutableIntStateOf(AuthValidators.remainingCooldownSeconds(resendAvailableAtEpochMs))
     }
 
@@ -553,17 +611,28 @@ private fun EmailAuthScreen(
     onRegister: (String, String) -> Unit,
     onForgotPassword: (String) -> Unit,
     onUseGoogleInstead: () -> Unit,
+    onOpenRecoveryHelp: () -> Unit,
     onBack: () -> Unit
 ) {
     val colors = LocalLrColors.current
     var isRegisterMode by rememberSaveable { mutableStateOf(false) }
-    var email by rememberSaveable { mutableStateOf("") }
-    var password by rememberSaveable { mutableStateOf("") }
-    var showPassword by rememberSaveable { mutableStateOf(false) }
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var localValidationError by remember { mutableStateOf<String?>(null) }
+    var showPassword by remember { mutableStateOf(false) }
     var showResetDialog by rememberSaveable { mutableStateOf(false) }
-    var resetEmail by rememberSaveable { mutableStateOf("") }
+    var resetEmail by remember { mutableStateOf("") }
 
     val passwordHint = if (isRegisterMode) AuthValidators.validatePassword(password) else null
+    val confirmHint = if (
+        isRegisterMode &&
+        localValidationError == null &&
+        confirmPassword.isNotEmpty() &&
+        confirmPassword != password
+    ) {
+        "Passwords do not match yet."
+    } else null
 
     if (showResetDialog) {
         AlertDialog(
@@ -629,17 +698,32 @@ private fun EmailAuthScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 val tabModifier = Modifier.weight(1f)
                 if (!isRegisterMode) {
-                    LrPrimaryButton("Sign In", onClick = { isRegisterMode = false }, modifier = tabModifier)
-                    LrSecondaryButton("Create Account", onClick = { isRegisterMode = true }, modifier = tabModifier)
+                    LrPrimaryButton("Sign In", onClick = {
+                        localValidationError = null
+                        isRegisterMode = false
+                    }, modifier = tabModifier, testTag = "email_tab_signin")
+                    LrSecondaryButton("Create Account", onClick = {
+                        localValidationError = null
+                        isRegisterMode = true
+                    }, modifier = tabModifier, testTag = "email_tab_register")
                 } else {
-                    LrSecondaryButton("Sign In", onClick = { isRegisterMode = false }, modifier = tabModifier)
-                    LrPrimaryButton("Create Account", onClick = { isRegisterMode = true }, modifier = tabModifier)
+                    LrSecondaryButton("Sign In", onClick = {
+                        localValidationError = null
+                        isRegisterMode = false
+                    }, modifier = tabModifier, testTag = "email_tab_signin")
+                    LrPrimaryButton("Create Account", onClick = {
+                        localValidationError = null
+                        isRegisterMode = true
+                    }, modifier = tabModifier, testTag = "email_tab_register")
                 }
             }
 
             LrTextInput(
                 value = email,
-                onValueChange = { email = it },
+                onValueChange = {
+                    localValidationError = null
+                    email = it
+                },
                 label = "Email address",
                 placeholder = "name@example.com",
                 testTag = "email_auth_email_input"
@@ -647,7 +731,10 @@ private fun EmailAuthScreen(
 
             OutlinedTextField(
                 value = password,
-                onValueChange = { password = it },
+                onValueChange = {
+                    localValidationError = null
+                    password = it
+                },
                 label = { Text("Password") },
                 singleLine = true,
                 visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
@@ -676,6 +763,33 @@ private fun EmailAuthScreen(
                     .testTag("email_auth_password_input")
             )
 
+            if (isRegisterMode) {
+                OutlinedTextField(
+                    value = confirmPassword,
+                    onValueChange = {
+                        localValidationError = null
+                        confirmPassword = it
+                    },
+                    label = { Text("Confirm password") },
+                    singleLine = true,
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    supportingText = if (confirmHint != null) {
+                        { Text(confirmHint, style = MaterialTheme.typography.bodySmall, color = colors.secondaryText) }
+                    } else null,
+                    shape = RoundedCornerShape(8.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = colors.primaryText,
+                        unfocusedBorderColor = colors.border,
+                        focusedTextColor = colors.primaryText,
+                        unfocusedTextColor = colors.primaryText
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("email_auth_confirm_password_input")
+                )
+            }
+
             if (!infoMessage.isNullOrBlank()) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
@@ -687,10 +801,11 @@ private fun EmailAuthScreen(
                 }
             }
 
-            if (!errorMessage.isNullOrBlank()) {
+            val displayError = localValidationError ?: errorMessage
+            if (!displayError.isNullOrBlank()) {
                 LrErrorState(
                     title = if (requiresConsoleSetup) "Email/Password provider disabled in Console" else "Sign-in error",
-                    message = errorMessage
+                    message = displayError
                 )
                 if (requiresConsoleSetup) {
                     LrSecondaryButton(
@@ -707,21 +822,187 @@ private fun EmailAuthScreen(
                 text = if (isRegisterMode) "Create Account & Verify Email" else "Sign In",
                 icon = Icons.Outlined.Lock,
                 onClick = {
-                    if (isRegisterMode) onRegister(email, password) else onSignIn(email, password)
+                    if (isRegisterMode) {
+                        val validationErr = AuthValidators.validatePasswordConfirmation(password, confirmPassword)
+                        if (validationErr != null) {
+                            localValidationError = validationErr
+                        } else {
+                            localValidationError = null
+                            onRegister(email, password)
+                        }
+                    } else {
+                        onSignIn(email, password)
+                    }
                 },
                 modifier = Modifier.fillMaxWidth(),
                 testTag = "email_auth_submit_button"
             )
 
-            if (!isRegisterMode) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                if (!isRegisterMode) {
+                    TextButton(
+                        onClick = {
+                            resetEmail = email
+                            showResetDialog = true
+                        },
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("email_forgot_password_button")
+                    ) {
+                        Text("Forgot password?", color = colors.primaryText)
+                    }
+                }
                 TextButton(
-                    onClick = {
-                        resetEmail = email
-                        showResetDialog = true
-                    },
+                    onClick = onOpenRecoveryHelp,
                     modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                 ) {
-                    Text("Forgot password?", color = colors.primaryText)
+                    Text("Account recovery help", color = colors.secondaryText)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AccountRecoveryScreen(
+    strings: LrStrings,
+    errorMessage: String?,
+    infoMessage: String?,
+    onSendPasswordReset: (String) -> Unit,
+    onOpenEmailSignIn: () -> Unit,
+    onTryGoogleSignIn: () -> Unit,
+    onBack: () -> Unit
+) {
+    val colors = LocalLrColors.current
+    var resetEmail by remember { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.primaryBackground)
+            .safeDrawingPadding()
+    ) {
+        LrTopBar(title = strings.authAccountRecovery, onBack = onBack)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 600.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text(
+                text = "Recover access to your LR account",
+                style = MaterialTheme.typography.headlineMedium,
+                color = colors.primaryText
+            )
+            Text(
+                text = "Choose the scenario that matches your issue. Account ownership is verified strictly through Google Sign-In or your verified email inbox.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.secondaryText
+            )
+
+            if (!infoMessage.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = colors.secondaryBackground,
+                    border = BorderStroke(1.dp, colors.primaryText),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(infoMessage, style = MaterialTheme.typography.bodySmall, color = colors.primaryText, modifier = Modifier.padding(12.dp))
+                }
+            }
+
+            if (!errorMessage.isNullOrBlank()) {
+                LrErrorState(title = "Recovery notice", message = errorMessage)
+            }
+
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = colors.secondaryBackground,
+                border = BorderStroke(1.dp, colors.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("1. Forgot Email & Password", style = MaterialTheme.typography.titleSmall, color = colors.primaryText)
+                    Text(
+                        "Request a Firebase password reset link sent to your registered email address.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.secondaryText
+                    )
+                    LrTextInput(
+                        value = resetEmail,
+                        onValueChange = { resetEmail = it },
+                        label = "Registered email address",
+                        testTag = "recovery_reset_email_input"
+                    )
+                    LrPrimaryButton(
+                        text = "Send password reset email",
+                        onClick = { onSendPasswordReset(resetEmail) },
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = "recovery_send_reset_button"
+                    )
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = colors.secondaryBackground,
+                border = BorderStroke(1.dp, colors.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("2. Verification email not received", style = MaterialTheme.typography.titleSmall, color = colors.primaryText)
+                    Text(
+                        "Check your Spam/Promotions folders, confirm the address spelling, then sign in with Email & Password to resend your verification link.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.secondaryText
+                    )
+                    LrSecondaryButton(
+                        text = "Go to Email Sign-In",
+                        onClick = onOpenEmailSignIn,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = colors.secondaryBackground,
+                border = BorderStroke(1.dp, colors.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("3. Lost access to Google Account", style = MaterialTheme.typography.titleSmall, color = colors.primaryText)
+                    Text(
+                        "Recover your Google Account through Google Account Recovery first, or sign in with your linked Email & Password if you added one earlier in Account Security.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.secondaryText
+                    )
+                    LrSecondaryButton(
+                        text = "Retry Google Sign-In",
+                        onClick = onTryGoogleSignIn,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = colors.secondaryBackground,
+                border = BorderStroke(1.dp, colors.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("4. Permanently lost access to registered email", style = MaterialTheme.typography.titleSmall, color = colors.primaryText)
+                    Text(
+                        "For security, LR cannot bypass email/Google ownership checks or merge unverified accounts. Recover access with your email provider first, or sign in with your linked Google Account if one was linked.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.secondaryText
+                    )
                 }
             }
         }

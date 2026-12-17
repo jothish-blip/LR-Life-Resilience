@@ -16,7 +16,6 @@ import com.example.core.common.LrNotificationHelper
 import com.example.core.firebase.FirebaseProvider
 import com.example.core.firebase.RemoteConfigHelper
 import com.example.core.firebase.RemoteConfigSnapshot
-import com.example.core.firebase.awaitResult
 import com.example.core.localization.AppLanguage
 import com.example.data.local.DeviceOnlySettings
 import com.example.data.local.DevicePreferencesRepository
@@ -29,6 +28,7 @@ import com.example.data.model.CloudUserProfile
 import com.example.data.remote.AvatarUploadState
 import com.example.data.remote.CloudStreamState
 import com.example.data.remote.CloudUserRepository
+import com.example.data.remote.ProfileFetchResult
 import com.example.data.remote.ProfilePhotoManager
 import com.example.data.repository.LegacyMigrationExecutionResult
 import com.example.data.repository.LegacyRecordSummary
@@ -47,7 +47,6 @@ import com.example.domain.model.TrustedContact
 import com.example.ui.theme.ThemeMode
 import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
 import com.google.firebase.auth.PhoneAuthProvider
-import com.google.firebase.functions.FirebaseFunctionsException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -76,7 +75,8 @@ sealed interface AnalysisUiState {
 data class PersonalizedOnboardingDraft(
     val firstName: String = "",
     val lastName: String = "",
-    val ageEligible: Boolean = false,
+    val age: Int = 18,
+    val ageEligible: Boolean = age in AuthValidators.MIN_ADULT_AGE_YEARS..AuthValidators.MAX_ADULT_AGE_YEARS,
     val country: String = "India",
     val stateOrRegion: String = "",
     val cityOrTown: String = "",
@@ -84,8 +84,7 @@ data class PersonalizedOnboardingDraft(
     val profession: String = "",
     val discoverySource: String = "",
     val privacyAcknowledged: Boolean = false,
-    val aiConsentGranted: Boolean = false,
-    val pendingPhotoBytes: ByteArray? = null
+    val aiConsentGranted: Boolean = false
 )
 
 sealed interface AccountDeletionStatus {
@@ -115,7 +114,11 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
         onSaveResult = { sanitizedResult ->
             val uid = activeUid
             val gen = sessionGeneration.get()
-            if (!uid.isNullOrBlank() && sessionGeneration.get() == gen) {
+            if (!uid.isNullOrBlank() &&
+                sessionGeneration.get() == gen &&
+                _cloudPreferencesLoaded.value &&
+                _preferences.value.saveAnalysisHistory
+            ) {
                 cloudRepo.saveAnalysis(uid, sanitizedResult)
             }
         }
@@ -145,8 +148,20 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
     private val _authInfoMessage = MutableStateFlow<String?>(null)
     val authInfoMessage: StateFlow<String?> = _authInfoMessage.asStateFlow()
 
-    private val _preferences = MutableStateFlow(UserPreferences(onboardingCompleted = true))
+    private fun defaultUnloadedPreferences(): UserPreferences = UserPreferences(
+        onboardingCompleted = false,
+        localOnlyProcessing = true,
+        aiAssistedAnalysis = false,
+        externalAiConsentGranted = false,
+        saveAnalysisHistory = false,
+        notificationsEnabled = false
+    )
+
+    private val _preferences = MutableStateFlow(defaultUnloadedPreferences())
     val preferences: StateFlow<UserPreferences> = _preferences.asStateFlow()
+
+    private val _cloudPreferencesLoaded = MutableStateFlow(false)
+    val cloudPreferencesLoaded: StateFlow<Boolean> = _cloudPreferencesLoaded.asStateFlow()
 
     private val _cloudProfile = MutableStateFlow<CloudUserProfile?>(null)
     val cloudProfile: StateFlow<CloudUserProfile?> = _cloudProfile.asStateFlow()
@@ -232,13 +247,18 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun isSameSession(originUid: String?, originGen: Long): Boolean =
+        !originUid.isNullOrBlank() && activeUid == originUid && sessionGeneration.get() == originGen
+
     private suspend fun handleAuthUserChanged(user: AuthUserSummary?) {
         val currentState = _sessionState.value
         if (user == null) {
             if (currentState is AuthSessionState.AccountDeletionInProgress) return
             teardownAccountScope()
             if (currentState !is AuthSessionState.AwaitingPhoneVerification &&
-                currentState !is AuthSessionState.SessionExpiredOrRevoked
+                currentState !is AuthSessionState.SessionExpiredOrRevoked &&
+                currentState !is AuthSessionState.AccountDisabled &&
+                currentState !is AuthSessionState.AuthUnavailable
             ) {
                 _sessionState.value = AuthSessionState.Unauthenticated()
             }
@@ -254,9 +274,9 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
 
         if (activeUid == user.uid &&
             (currentState is AuthSessionState.AuthenticatedOnboardingComplete ||
-                currentState is AuthSessionState.AuthenticatedOnboardingIncomplete)
+                currentState is AuthSessionState.AuthenticatedOnboardingIncomplete ||
+                currentState is AuthSessionState.AuthenticatedProfileLoading)
         ) {
-            // Update user summary providers if linked/unlinked
             when (currentState) {
                 is AuthSessionState.AuthenticatedOnboardingComplete -> {
                     _sessionState.value = currentState.copy(user = user)
@@ -264,38 +284,104 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
                 is AuthSessionState.AuthenticatedOnboardingIncomplete -> {
                     _sessionState.value = currentState.copy(user = user)
                 }
+                is AuthSessionState.AuthenticatedProfileLoading -> {
+                    _sessionState.value = currentState.copy(user = user)
+                }
                 else -> {}
             }
             return
         }
 
-        // Clean account switch / fresh login isolation
+        // Clean account switch / fresh login isolation (LR-SEC-001, LR-SEC-004)
         teardownAccountScope()
         val gen = sessionGeneration.incrementAndGet()
         activeUid = user.uid
+        _sessionState.value = AuthSessionState.AuthenticatedProfileLoading(user, gen)
 
-        val fetchedProfile = cloudRepo.fetchUserProfile(user.uid).getOrNull()
-        if (sessionGeneration.get() != gen || activeUid != user.uid) return
+        when (val statusCheck = authRepository.verifyActiveSessionNotRevokedOrDisabled()) {
+            is AuthOperationOutcome.AccountDisabled -> {
+                if (isSameSession(user.uid, gen)) {
+                    teardownAccountScope()
+                    authRepository.signOutCompletely()
+                    _sessionState.value = AuthSessionState.AccountDisabled(statusCheck.message)
+                }
+                return
+            }
+            is AuthOperationOutcome.RequiresRecentLogin -> {
+                if (isSameSession(user.uid, gen)) {
+                    teardownAccountScope()
+                    authRepository.signOutCompletely()
+                    _sessionState.value = AuthSessionState.SessionExpiredOrRevoked(statusCheck.message)
+                }
+                return
+            }
+            else -> {}
+        }
 
-        if (fetchedProfile != null && fetchedProfile.onboardingCompleted) {
-            _cloudProfile.value = fetchedProfile
-            _sessionState.value = AuthSessionState.AuthenticatedOnboardingComplete(user, fetchedProfile, gen)
-            attachAccountScopedListeners(user, gen)
-            launchAvatarLoad(user.uid, fetchedProfile.photoStoragePath, gen)
-            checkLegacyLocalDataOnce(gen)
-        } else {
-            _cloudProfile.value = fetchedProfile
-            _sessionState.value = AuthSessionState.AuthenticatedOnboardingIncomplete(user, gen)
+        if (!isSameSession(user.uid, gen)) return
+
+        when (val profileRes = cloudRepo.fetchUserProfileDetailed(user.uid)) {
+            is ProfileFetchResult.Found -> {
+                if (!isSameSession(user.uid, gen)) return
+                val fetchedProfile = profileRes.profile
+                if (fetchedProfile.accountStatus.equals("DELETING", ignoreCase = true)) {
+                    _cloudProfile.value = null
+                    _sessionState.value = AuthSessionState.ProfileLoadFailed(
+                        user = user,
+                        reason = "This account is locked or awaiting deletion.",
+                        sessionGeneration = gen
+                    )
+                    return
+                }
+                if (fetchedProfile.onboardingCompleted) {
+                    _cloudProfile.value = fetchedProfile
+                    _sessionState.value = AuthSessionState.AuthenticatedOnboardingComplete(user, fetchedProfile, gen)
+                    attachAccountScopedListeners(user, gen)
+                    launchAvatarLoad(user.uid, fetchedProfile.photoStoragePath, gen)
+                    checkLegacyLocalDataOnce(gen)
+                } else {
+                    _cloudProfile.value = fetchedProfile
+                    _sessionState.value = AuthSessionState.AuthenticatedOnboardingIncomplete(user, gen)
+                }
+            }
+            ProfileFetchResult.NotCreatedYet -> {
+                if (!isSameSession(user.uid, gen)) return
+                _cloudProfile.value = null
+                _sessionState.value = AuthSessionState.AuthenticatedOnboardingIncomplete(user, gen)
+            }
+            is ProfileFetchResult.Failure -> {
+                if (!isSameSession(user.uid, gen)) return
+                _cloudProfile.value = null
+                _sessionState.value = AuthSessionState.ProfileLoadFailed(
+                    user = user,
+                    reason = FirebaseProvider.toUserSafeErrorMessage(
+                        profileRes.error,
+                        "Unable to load your cloud profile. Check connectivity and try again."
+                    ),
+                    sessionGeneration = gen
+                )
+            }
+        }
+    }
+
+    fun retryLoadUserProfile() {
+        viewModelScope.launch {
+            val current = authRepository.currentUserSummary() ?: run {
+                _sessionState.value = AuthSessionState.Unauthenticated()
+                return@launch
+            }
+            activeUid = null
+            handleAuthUserChanged(current)
         }
     }
 
     private fun attachAccountScopedListeners(user: AuthUserSummary, gen: Long) {
         val uid = user.uid
-        fun isSameSession(): Boolean = sessionGeneration.get() == gen && activeUid == uid
+        fun isCurrentSession(): Boolean = isSameSession(uid, gen)
 
         sessionJobs += viewModelScope.launch {
             cloudRepo.observeUserProfile(uid).collect { state ->
-                if (!isSameSession()) return@collect
+                if (!isCurrentSession()) return@collect
                 if (state is CloudStreamState.Ready && state.data != null) {
                     val profile = state.data
                     _cloudProfile.value = profile
@@ -311,8 +397,9 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
 
         sessionJobs += viewModelScope.launch {
             cloudRepo.observePreferences(uid).collect { state ->
-                if (!isSameSession()) return@collect
+                if (!isCurrentSession()) return@collect
                 if (state is CloudStreamState.Ready) {
+                    _cloudPreferencesLoaded.value = true
                     val cloudPrefs = state.data
                     if (cloudPrefs != null) {
                         val domainPrefs = cloudPrefs.toUserPreferences(onboardingCompleted = true)
@@ -327,7 +414,7 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
 
         sessionJobs += viewModelScope.launch {
             cloudRepo.observeAnalyses(uid, 100L).collect { state ->
-                if (!isSameSession()) return@collect
+                if (!isCurrentSession()) return@collect
                 when (state) {
                     is CloudStreamState.Ready -> {
                         _allActivity.value = state.data
@@ -348,7 +435,7 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
 
         sessionJobs += viewModelScope.launch {
             cloudRepo.observeTrustedContacts(uid).collect { state ->
-                if (!isSameSession()) return@collect
+                if (!isCurrentSession()) return@collect
                 if (state is CloudStreamState.Ready) {
                     _trustedContacts.value = state.data
                 }
@@ -357,7 +444,7 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
 
         sessionJobs += viewModelScope.launch {
             cloudRepo.observeChecklistStates(uid).collect { state ->
-                if (!isSameSession()) return@collect
+                if (!isCurrentSession()) return@collect
                 if (state is CloudStreamState.Ready) {
                     _checklistStates.value = state.data
                 }
@@ -366,7 +453,7 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
 
         sessionJobs += viewModelScope.launch {
             cloudRepo.observeConsents(uid).collect { state ->
-                if (!isSameSession()) return@collect
+                if (!isCurrentSession()) return@collect
                 if (state is CloudStreamState.Ready) {
                     _consentRecords.value = state.data
                 }
@@ -375,7 +462,7 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
 
         sessionJobs += viewModelScope.launch {
             cloudRepo.observeReports(uid).collect { state ->
-                if (!isSameSession()) return@collect
+                if (!isCurrentSession()) return@collect
                 if (state is CloudStreamState.Ready) {
                     _cloudReports.value = state.data
                 }
@@ -384,7 +471,7 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
 
         sessionJobs += viewModelScope.launch {
             cloudRepo.observeNotifications(uid).collect { state ->
-                if (!isSameSession()) return@collect
+                if (!isCurrentSession()) return@collect
                 if (state is CloudStreamState.Ready) {
                     _cloudNotifications.value = state.data
                 }
@@ -416,6 +503,8 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
         activeAnalysisJob?.cancel()
         sessionJobs.forEach { it.cancel() }
         sessionJobs.clear()
+        _preferences.value = defaultUnloadedPreferences()
+        _cloudPreferencesLoaded.value = false
         _allActivity.value = emptyList()
         _recentActivity.value = emptyList()
         _trustedContacts.value = emptyList()
@@ -429,6 +518,8 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
         _legacyMigrationResult.value = null
         _contactSaveError.value = null
         _profileSaveNotice.value = null
+        _isSavingOnboarding.value = false
+        _accountDeletionStatus.value = AccountDeletionStatus.Idle
         _analysisState.value = AnalysisUiState.Idle
         clearOcrState()
         clearQrOcrState()
@@ -596,6 +687,14 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
             AuthOperationOutcome.Cancelled -> {
                 if (restoreUnauthIfCancelled) _sessionState.value = AuthSessionState.Unauthenticated()
             }
+            is AuthOperationOutcome.AccountDisabled -> {
+                _authError.value = outcome.message
+                _sessionState.value = AuthSessionState.AccountDisabled(outcome.message)
+            }
+            is AuthOperationOutcome.RequiresRecentLogin -> {
+                _authError.value = outcome.message
+                _sessionState.value = AuthSessionState.Unauthenticated()
+            }
             is AuthOperationOutcome.Failure -> {
                 _authError.value = outcome.userMessage
                 _authRequiresConsole.value = outcome.requiresConsoleActivation
@@ -609,46 +708,32 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
 
     // ---- 6-Step Personalized Onboarding Completion ----
 
-    fun completePersonalizedOnboarding(
-        draft: PersonalizedOnboardingDraft,
-        onStorageWarning: (String) -> Unit = {}
-    ) {
+    fun completePersonalizedOnboarding(draft: PersonalizedOnboardingDraft) {
         val state = _sessionState.value as? AuthSessionState.AuthenticatedOnboardingIncomplete ?: return
         val uid = state.user.uid
         val gen = state.sessionGeneration
+        if (draft.age !in AuthValidators.MIN_ADULT_AGE_YEARS..AuthValidators.MAX_ADULT_AGE_YEARS) {
+            _authError.value = "You must be between 18 and 120 years old to create an LR account."
+            return
+        }
         viewModelScope.launch {
             _isSavingOnboarding.value = true
             _authError.value = null
             try {
-                var photoPath: String? = null
-                var photoUrl: String? = null
-                if (draft.pendingPhotoBytes != null) {
-                    if (RemoteConfigHelper.snapshot.value.profilePhotoUploadEnabled) {
-                        val upload = photoManager.uploadAvatarBytes(uid, draft.pendingPhotoBytes)
-                        upload.onSuccess { (path, url) ->
-                            photoPath = path
-                            photoUrl = url
-                        }.onFailure { err ->
-                            onStorageWarning(err.localizedMessage ?: "Profile photo upload skipped.")
-                        }
-                    } else {
-                        onStorageWarning("Profile photo cloud upload is deferred on the Spark free-tier plan; using initials avatar.")
-                    }
-                }
-
                 val profile = CloudUserProfile(
                     uid = uid,
                     firstName = draft.firstName.trim(),
                     lastName = draft.lastName.trim(),
-                    ageEligible = draft.ageEligible,
+                    age = draft.age,
+                    ageEligible = draft.age >= AuthValidators.MIN_ADULT_AGE_YEARS,
                     country = draft.country.trim().ifBlank { "India" },
                     stateOrRegion = draft.stateOrRegion.trim(),
                     cityOrTown = draft.cityOrTown.trim().takeIf { it.isNotBlank() },
                     preferredLanguage = draft.preferredLanguage.code,
                     profession = draft.profession.trim(),
                     discoverySource = draft.discoverySource.trim().takeIf { it.isNotBlank() },
-                    photoStoragePath = photoPath,
-                    photoDownloadUrl = photoUrl,
+                    photoStoragePath = null,
+                    photoDownloadUrl = null,
                     linkedProviders = state.user.linkedProviderIds,
                     onboardingCompleted = true,
                     privacyAcknowledged = draft.privacyAcknowledged,
@@ -668,21 +753,22 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
                     dataRetentionDays = 30
                 )
 
-                cloudRepo.saveUserProfile(uid, profile).getOrThrow()
-                cloudRepo.savePreferences(uid, cloudPrefs).getOrThrow()
-                cloudRepo.recordConsent(uid, "PRIVACY_DISCLOSURE", draft.privacyAcknowledged, "2.0")
-                cloudRepo.recordConsent(uid, "EXTERNAL_GEMINI_AI", draft.aiConsentGranted, "2.0")
-                cloudRepo.addSecurityNotification(
-                    uid,
-                    "LR Account Configured",
-                    "Cloud profile and UID-isolated security sync are active.",
-                    "ACCOUNT"
-                )
+                cloudRepo.completeOnboardingAtomically(
+                    uid = uid,
+                    profile = profile,
+                    preferences = cloudPrefs,
+                    privacyConsentGranted = draft.privacyAcknowledged,
+                    aiConsentGranted = draft.aiConsentGranted,
+                    welcomeTitle = "LR Account Configured",
+                    welcomeBody = "Cloud profile and UID-isolated security sync are active."
+                ).getOrThrow()
+
                 devicePrefsRepo.setLanguage(draft.preferredLanguage)
 
-                if (sessionGeneration.get() == gen && activeUid == uid) {
+                if (isSameSession(uid, gen)) {
                     _cloudProfile.value = profile
                     _preferences.value = cloudPrefs.toUserPreferences(onboardingCompleted = true)
+                    _cloudPreferencesLoaded.value = true
                     _sessionState.value = AuthSessionState.AuthenticatedOnboardingComplete(
                         user = state.user,
                         profile = profile,
@@ -709,6 +795,7 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
     fun updateProfileDetails(
         firstName: String,
         lastName: String,
+        age: Int,
         country: String,
         stateOrRegion: String,
         cityOrTown: String,
@@ -717,12 +804,19 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
         preferredLanguage: AppLanguage
     ) {
         val uid = activeUid ?: return
+        val gen = sessionGeneration.get()
+        if (age !in AuthValidators.MIN_ADULT_AGE_YEARS..AuthValidators.MAX_ADULT_AGE_YEARS) {
+            _profileSaveNotice.value = "Age must be between 18 and 120 years."
+            return
+        }
         viewModelScope.launch {
             _profileSaveNotice.value = null
             val existing = _cloudProfile.value ?: return@launch
             val updated = existing.copy(
                 firstName = firstName.trim(),
                 lastName = lastName.trim(),
+                age = age,
+                ageEligible = age >= AuthValidators.MIN_ADULT_AGE_YEARS,
                 country = country.trim().ifBlank { "India" },
                 stateOrRegion = stateOrRegion.trim(),
                 cityOrTown = cityOrTown.trim().takeIf { it.isNotBlank() },
@@ -732,63 +826,29 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
             )
             cloudRepo.saveUserProfile(uid, updated)
                 .onSuccess {
+                    if (!isSameSession(uid, gen)) return@onSuccess
                     _cloudProfile.value = updated
                     setLanguage(preferredLanguage)
                     _profileSaveNotice.value = "Profile saved to cloud."
                 }
                 .onFailure { err ->
+                    if (!isSameSession(uid, gen)) return@onFailure
                     _profileSaveNotice.value = FirebaseProvider.toUserSafeErrorMessage(err, "Failed to update profile.")
                 }
         }
     }
 
-    fun uploadNewProfileAvatar(jpegBytes: ByteArray) {
-        val uid = activeUid ?: return
-        if (!RemoteConfigHelper.snapshot.value.profilePhotoUploadEnabled) {
-            _profileSaveNotice.value = "Profile photo cloud upload is deferred on the Spark free-tier plan; using initials avatar."
-            return
-        }
-        viewModelScope.launch {
-            val res = photoManager.uploadAvatarBytes(uid, jpegBytes)
-            res.onSuccess { (path, url) ->
-                val updated = _cloudProfile.value?.copy(photoStoragePath = path, photoDownloadUrl = url)
-                if (updated != null) {
-                    cloudRepo.saveUserProfile(uid, updated)
-                    _cloudProfile.value = updated
-                }
-                _profileSaveNotice.value = "Profile photo updated."
-            }.onFailure { err ->
-                _profileSaveNotice.value = err.localizedMessage ?: "Profile photo upload failed."
-            }
-        }
-    }
-
     fun removeProfileAvatar() {
         val uid = activeUid ?: return
+        val gen = sessionGeneration.get()
         viewModelScope.launch {
-            val path = _cloudProfile.value?.photoStoragePath
-            if (path.isNullOrBlank() || !RemoteConfigHelper.snapshot.value.profilePhotoUploadEnabled) {
-                photoManager.clearInMemoryCache()
-                val updated = _cloudProfile.value?.copy(photoStoragePath = null, photoDownloadUrl = null)
-                if (updated != null) {
-                    cloudRepo.saveUserProfile(uid, updated)
-                    _cloudProfile.value = updated
-                }
-                _profileSaveNotice.value = "Using initials avatar."
-                return@launch
+            photoManager.clearInMemoryCache()
+            val updated = _cloudProfile.value?.copy(photoStoragePath = null, photoDownloadUrl = null)
+            if (updated != null && isSameSession(uid, gen)) {
+                cloudRepo.saveUserProfile(uid, updated)
+                _cloudProfile.value = updated
             }
-            photoManager.deleteAvatar(uid, path)
-                .onSuccess {
-                    val updated = _cloudProfile.value?.copy(photoStoragePath = null, photoDownloadUrl = null)
-                    if (updated != null) {
-                        cloudRepo.saveUserProfile(uid, updated)
-                        _cloudProfile.value = updated
-                    }
-                    _profileSaveNotice.value = "Profile photo removed."
-                }
-                .onFailure { err ->
-                    _profileSaveNotice.value = err.localizedMessage ?: "Could not remove photo."
-                }
+            _profileSaveNotice.value = "Using initials avatar."
         }
     }
 
@@ -800,11 +860,13 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
 
     fun migrateLegacyDataWithConsent() {
         val uid = activeUid ?: return
+        val gen = sessionGeneration.get()
         viewModelScope.launch {
             val result = legacyMigrationManager.migrateWithConsent(uid)
+            if (!isSameSession(uid, gen)) return@launch
             _legacyMigrationResult.value = result
-            if (result is LegacyMigrationExecutionResult.MigratedAndWiped ||
-                result is LegacyMigrationExecutionResult.NothingToMigrate
+            if (result is LegacyMigrationExecutionResult.NothingToMigrate ||
+                result is LegacyMigrationExecutionResult.DeletedWithoutUpload
             ) {
                 _legacySummary.value = null
             }
@@ -812,11 +874,18 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun deleteLegacyDataWithoutUpload() {
+        val uid = activeUid
+        val gen = sessionGeneration.get()
         viewModelScope.launch {
             val result = legacyMigrationManager.deleteLegacyWithoutUpload()
+            if (uid != null && !isSameSession(uid, gen)) return@launch
             _legacyMigrationResult.value = result
             _legacySummary.value = null
         }
+    }
+
+    fun dismissLegacyDialog() {
+        _legacySummary.value = null
     }
 
     fun dismissLegacyMigrationNotice() {
@@ -829,7 +898,7 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             withContext(NonCancellable) {
                 teardownAccountScope()
-                FirebaseProvider.clearFirestoreMemoryCache(appContext)
+                FirebaseProvider.terminateAndClearFirestoreCache(appContext)
                 authRepository.signOutCompletely()
                 _sessionState.value = AuthSessionState.Unauthenticated("Signed out securely. Local caches cleared.")
             }
@@ -842,86 +911,61 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
 
     fun executeCompleteAccountDeletion() {
         val uid = activeUid ?: return
-        val profileSnapshot = _cloudProfile.value
+        val gen = sessionGeneration.get()
         viewModelScope.launch {
-            _accountDeletionStatus.value = AccountDeletionStatus.Running("1/4 Requesting secure server account wipe...")
-            _sessionState.value = AuthSessionState.AccountDeletionInProgress("Deleting account data...")
+            _accountDeletionStatus.value = AccountDeletionStatus.Running("1/4 Verifying recent authentication...")
+            _sessionState.value = AuthSessionState.AccountDeletionInProgress("Verifying recent sign-in before deletion...")
 
-            // Attempt privileged Cloud Function ONLY if explicitly enabled via Remote Config (Blaze deferred)
-            val useCloudFunction = RemoteConfigHelper.snapshot.value.cloudFunctionsDeletionEnabled
-            val callableSucceeded = if (useCloudFunction) {
-                try {
-                    FirebaseProvider.functions(appContext)
-                        .getHttpsCallable("deleteUserAccountData")
-                        .call()
-                        .awaitResult()
-                    true
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    val fnEx = generateSequence(e as Throwable) { it.cause }
-                        .filterIsInstance<FirebaseFunctionsException>()
-                        .firstOrNull()
-                    if (fnEx?.code == FirebaseFunctionsException.Code.FAILED_PRECONDITION) {
-                        _accountDeletionStatus.value = AccountDeletionStatus.RequiresReauthentication
-                        restoreAuthenticatedSessionAfterCancelledDelete()
-                        return@launch
-                    }
-                    false
-                }
-            } else {
-                false
+            // LR-SEC-002: Enforce recent authentication BEFORE marking DELETING or erasing Firestore records.
+            val recentCheck = authRepository.hasRecentAuthentication(maxAgeSeconds = 300L)
+            if (recentCheck.getOrNull() != true) {
+                _accountDeletionStatus.value = AccountDeletionStatus.RequiresReauthentication
+                restoreAuthenticatedSessionAfterCancelledDelete()
+                return@launch
             }
 
-            if (!callableSucceeded) {
-                // Verified client-side recursive cleanup (Spark free-tier path)
-                _accountDeletionStatus.value = AccountDeletionStatus.Running("2/4 Removing cloud records...")
-                val storagePath = profileSnapshot?.photoStoragePath
-                val storageRes = if (!storagePath.isNullOrBlank() && RemoteConfigHelper.snapshot.value.profilePhotoUploadEnabled) {
-                    photoManager.deleteAvatar(uid, storagePath)
-                } else {
-                    Result.success(Unit)
-                }
-                val firestoreRes = cloudRepo.deleteAllUserFirestoreData(uid)
-                if (firestoreRes.isFailure) {
-                    val reason = FirebaseProvider.toUserSafeErrorMessage(
-                        firestoreRes.exceptionOrNull() ?: Exception("Firestore wipe failed."),
-                        "Could not remove all cloud records. Check internet connectivity and retry."
-                    )
-                    _accountDeletionStatus.value = AccountDeletionStatus.Failed(
-                        reason = reason,
-                        partialDetails = if (storageRes.isFailure) "Cloud Storage avatar also failed to delete." else null
-                    )
-                    restoreAuthenticatedSessionAfterCancelledDelete()
-                    return@launch
-                }
+            if (!isSameSession(uid, gen)) return@launch
 
-                _accountDeletionStatus.value = AccountDeletionStatus.Running("3/4 Deleting authentication account...")
-                val authRes = authRepository.deleteCurrentAuthUser()
-                if (authRes.isFailure) {
-                    val err = authRes.exceptionOrNull()
-                    if (err is FirebaseAuthRecentLoginRequiredException ||
-                        (err?.message?.contains("REQUIRES_RECENT_LOGIN", ignoreCase = true) == true)
-                    ) {
-                        _accountDeletionStatus.value = AccountDeletionStatus.RequiresReauthentication
-                    } else {
-                        _accountDeletionStatus.value = AccountDeletionStatus.Failed(
-                            reason = FirebaseProvider.toUserSafeErrorMessage(
-                                err ?: Exception("Auth deletion failed."),
-                                "Cloud records deleted, but authentication removal failed. Please reauthenticate and retry."
-                            )
+            // Spark free-tier verified recursive client cleanup (Cloud Functions & Cloud Storage deferred/unused)
+            _accountDeletionStatus.value = AccountDeletionStatus.Running("2/4 Removing cloud records...")
+            _sessionState.value = AuthSessionState.AccountDeletionInProgress("Deleting cloud records...")
+
+            val firestoreRes = cloudRepo.deleteAllUserFirestoreData(uid)
+            if (firestoreRes.isFailure) {
+                val reason = FirebaseProvider.toUserSafeErrorMessage(
+                    firestoreRes.exceptionOrNull() ?: Exception("Firestore wipe failed."),
+                    "Could not remove all cloud records. Check internet connectivity and retry."
+                )
+                _accountDeletionStatus.value = AccountDeletionStatus.Failed(reason = reason)
+                restoreAuthenticatedSessionAfterCancelledDelete()
+                return@launch
+            }
+
+            _accountDeletionStatus.value = AccountDeletionStatus.Running("3/4 Deleting authentication account...")
+            val authRes = authRepository.deleteCurrentAuthUser()
+            if (authRes.isFailure) {
+                val err = authRes.exceptionOrNull()
+                if (err is FirebaseAuthRecentLoginRequiredException ||
+                    (err?.message?.contains("REQUIRES_RECENT_LOGIN", ignoreCase = true) == true)
+                ) {
+                    _accountDeletionStatus.value = AccountDeletionStatus.RequiresReauthentication
+                } else {
+                    _accountDeletionStatus.value = AccountDeletionStatus.Failed(
+                        reason = FirebaseProvider.toUserSafeErrorMessage(
+                            err ?: Exception("Auth deletion failed."),
+                            "Cloud records deleted, but authentication removal failed. Please reauthenticate and retry."
                         )
-                    }
-                    restoreAuthenticatedSessionAfterCancelledDelete()
-                    return@launch
+                    )
                 }
+                restoreAuthenticatedSessionAfterCancelledDelete()
+                return@launch
             }
 
             _accountDeletionStatus.value = AccountDeletionStatus.Running("4/4 Clearing memory caches & signing out...")
             withContext(NonCancellable) {
                 runCatching { legacyMigrationManager.deleteLegacyWithoutUpload() }
                 teardownAccountScope()
-                FirebaseProvider.clearFirestoreMemoryCache(appContext)
+                FirebaseProvider.terminateAndClearFirestoreCache(appContext)
                 authRepository.signOutCompletely()
                 _accountDeletionStatus.value = AccountDeletionStatus.Completed
                 _sessionState.value = AuthSessionState.Unauthenticated("Your account and all cloud records were permanently deleted.")
@@ -956,6 +1000,8 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
         forceLocalOnly: Boolean = false,
         onComplete: (AnalysisResult) -> Unit
     ) {
+        val originUid = activeUid
+        val originGen = sessionGeneration.get()
         activeAnalysisJob?.cancel()
         activeAnalysisJob = viewModelScope.launch {
             _analysisState.value = AnalysisUiState.Loading
@@ -968,13 +1014,14 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
                     headersInput = headersInput,
                     extractedOcrText = extractedOcrText,
                     packageNameOrApkInfo = apkMetadata,
-                    aiConsentGranted = currentPrefs.externalAiConsentGranted,
-                    localOnlyMode = currentPrefs.localOnlyProcessing,
+                    aiConsentGranted = currentPrefs.externalAiConsentGranted && _cloudPreferencesLoaded.value,
+                    localOnlyMode = currentPrefs.localOnlyProcessing || !_cloudPreferencesLoaded.value,
                     forceLocalOnly = forceLocalOnly,
                     redactSensitiveData = currentPrefs.redactSensitiveInfo,
                     languageCode = currentPrefs.language.code
                 )
                 val outcome = coordinator.runAnalysis(request, currentPrefs)
+                if (!isSameSession(originUid, originGen)) return@launch
                 _selectedResult.value = outcome.result
                 _analysisState.value = AnalysisUiState.Success(
                     result = outcome.result,
@@ -994,6 +1041,7 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (!isSameSession(originUid, originGen)) return@launch
                 _analysisState.value = AnalysisUiState.Error(
                     e.localizedMessage ?: "Analysis could not be completed."
                 )
@@ -1012,6 +1060,7 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
 
     fun loadResultById(analysisId: String) {
         val uid = activeUid ?: return
+        val gen = sessionGeneration.get()
         val cached = _allActivity.value.firstOrNull { it.analysisId == analysisId }
         if (cached != null) {
             _selectedResult.value = cached
@@ -1019,7 +1068,7 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
         }
         viewModelScope.launch {
             cloudRepo.getAnalysisById(uid, analysisId).onSuccess { found ->
-                if (found != null) _selectedResult.value = found
+                if (found != null && isSameSession(uid, gen)) _selectedResult.value = found
             }
         }
     }
@@ -1030,28 +1079,45 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
 
     fun toggleSaveResult(result: AnalysisResult) {
         val uid = activeUid ?: return
+        val gen = sessionGeneration.get()
         viewModelScope.launch {
             val newSaved = !result.isSaved
             val updated = result.copy(isSaved = newSaved, updatedAt = System.currentTimeMillis())
-            _selectedResult.value = updated
+            if (isSameSession(uid, gen)) {
+                _selectedResult.value = updated
+            }
             cloudRepo.saveAnalysis(uid, updated)
             cloudRepo.toggleAnalysisSaved(uid, result.analysisId, newSaved)
         }
     }
 
     fun extractImageOcrAndQr(uri: Uri) {
+        val uid = activeUid
+        val gen = sessionGeneration.get()
         viewModelScope.launch {
             _isOcrLoading.value = true
             _ocrState.value?.previewBitmap?.recycle()
-            _ocrState.value = OcrAndImageHelper.extractFromImageUri(appContext, uri)
-            _isOcrLoading.value = false
+            val extracted = OcrAndImageHelper.extractFromImageUri(appContext, uri)
+            if (sessionGeneration.get() == gen && activeUid == uid) {
+                _ocrState.value = extracted
+                _isOcrLoading.value = false
+            } else {
+                extracted.previewBitmap?.recycle()
+            }
         }
     }
 
     fun extractQrFromImageUri(uri: Uri) {
+        val uid = activeUid
+        val gen = sessionGeneration.get()
         viewModelScope.launch {
             _qrOcrState.value?.previewBitmap?.recycle()
-            _qrOcrState.value = OcrAndImageHelper.extractFromImageUri(appContext, uri)
+            val extracted = OcrAndImageHelper.extractFromImageUri(appContext, uri)
+            if (sessionGeneration.get() == gen && activeUid == uid) {
+                _qrOcrState.value = extracted
+            } else {
+                extracted.previewBitmap?.recycle()
+            }
         }
     }
 
@@ -1072,10 +1138,13 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun inspectApkFileUri(uri: Uri, onInspected: (AnalysisResult) -> Unit) {
+        val originUid = activeUid
+        val originGen = sessionGeneration.get()
         viewModelScope.launch {
             _apkError.value = null
             _analysisState.value = AnalysisUiState.Loading
             val result = ApkAnalyzer.inspectApkUri(appContext, uri)
+            if (!isSameSession(originUid, originGen)) return@launch
             result.onSuccess { meta ->
                 runAnalysis(
                     contentType = AnalysisType.APPLICATION_APK,
@@ -1097,26 +1166,38 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
 
     fun deleteActivity(id: String) {
         val uid = activeUid ?: return
-        viewModelScope.launch { cloudRepo.deleteAnalysis(uid, id) }
+        val gen = sessionGeneration.get()
+        viewModelScope.launch {
+            if (isSameSession(uid, gen)) cloudRepo.deleteAnalysis(uid, id)
+        }
     }
 
     fun deleteActivities(ids: List<String>) {
         val uid = activeUid ?: return
-        viewModelScope.launch { cloudRepo.deleteAnalyses(uid, ids) }
+        val gen = sessionGeneration.get()
+        viewModelScope.launch {
+            if (isSameSession(uid, gen)) cloudRepo.deleteAnalyses(uid, ids)
+        }
     }
 
     fun clearHistory() {
         val uid = activeUid ?: return
-        viewModelScope.launch { cloudRepo.clearAllAnalyses(uid) }
+        val gen = sessionGeneration.get()
+        viewModelScope.launch {
+            if (isSameSession(uid, gen)) cloudRepo.clearAllAnalyses(uid)
+        }
     }
 
     fun saveTrustedContact(contact: TrustedContact) {
         val uid = activeUid ?: return
+        val gen = sessionGeneration.get()
         viewModelScope.launch {
             cloudRepo.upsertTrustedContact(uid, contact)
-                .onSuccess { _contactSaveError.value = null }
+                .onSuccess { if (isSameSession(uid, gen)) _contactSaveError.value = null }
                 .onFailure { err ->
-                    _contactSaveError.value = FirebaseProvider.toUserSafeErrorMessage(err, "Failed to save contact.")
+                    if (isSameSession(uid, gen)) {
+                        _contactSaveError.value = FirebaseProvider.toUserSafeErrorMessage(err, "Failed to save contact.")
+                    }
                 }
         }
     }
@@ -1128,19 +1209,26 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
     fun deleteTrustedContact(contact: TrustedContact) {
         val uid = activeUid ?: return
         val docId = contact.cloudDocId ?: return
-        viewModelScope.launch { cloudRepo.deleteTrustedContact(uid, docId) }
+        val gen = sessionGeneration.get()
+        viewModelScope.launch {
+            if (isSameSession(uid, gen)) cloudRepo.deleteTrustedContact(uid, docId)
+        }
     }
 
     fun toggleChecklistItem(checklistId: String, itemId: String, checked: Boolean) {
         val uid = activeUid ?: return
-        viewModelScope.launch { cloudRepo.setChecklistItem(uid, checklistId, itemId, checked) }
+        val gen = sessionGeneration.get()
+        viewModelScope.launch {
+            if (isSameSession(uid, gen)) cloudRepo.setChecklistItem(uid, checklistId, itemId, checked)
+        }
     }
 
     fun saveIncidentReportDraft(title: String, category: String, notes: String, onDone: (Boolean) -> Unit = {}) {
         val uid = activeUid ?: return
+        val gen = sessionGeneration.get()
         viewModelScope.launch {
             val res = cloudRepo.saveReportDraft(uid, title, category, notes)
-            onDone(res.isSuccess)
+            if (isSameSession(uid, gen)) onDone(res.isSuccess)
         }
     }
 
@@ -1150,8 +1238,11 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
         val next = transform(_preferences.value)
         _preferences.value = next
         val uid = activeUid ?: return
+        val gen = sessionGeneration.get()
         viewModelScope.launch {
-            cloudRepo.savePreferences(uid, CloudUserPreferences.fromUserPreferences(next))
+            if (isSameSession(uid, gen)) {
+                cloudRepo.savePreferences(uid, CloudUserPreferences.fromUserPreferences(next))
+            }
         }
     }
 
@@ -1176,6 +1267,7 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
 
     fun grantAiConsentAndEnable(enabled: Boolean) {
         val uid = activeUid
+        val gen = sessionGeneration.get()
         updateCloudPreferences {
             it.copy(
                 aiAssistedAnalysis = enabled,
@@ -1184,7 +1276,11 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         if (uid != null) {
-            viewModelScope.launch { cloudRepo.recordConsent(uid, "EXTERNAL_GEMINI_AI", enabled, "2.0") }
+            viewModelScope.launch {
+                if (isSameSession(uid, gen)) {
+                    cloudRepo.recordConsent(uid, "EXTERNAL_GEMINI_AI", enabled, "2.0")
+                }
+            }
         }
     }
 
@@ -1200,7 +1296,10 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
         val bounded = if (days <= 0) 365 else days.coerceIn(1, 365)
         updateCloudPreferences { it.copy(dataRetentionDays = bounded) }
         val uid = activeUid ?: return
-        viewModelScope.launch { cloudRepo.pruneExpiredAnalyses(uid, bounded) }
+        val gen = sessionGeneration.get()
+        viewModelScope.launch {
+            if (isSameSession(uid, gen)) cloudRepo.pruneExpiredAnalyses(uid, bounded)
+        }
     }
 
     fun setNotificationsEnabled(enabled: Boolean) {

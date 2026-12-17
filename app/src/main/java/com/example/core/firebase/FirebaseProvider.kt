@@ -17,6 +17,7 @@ import com.google.firebase.functions.FirebaseFunctions
 import com.google.firebase.storage.FirebaseStorage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -37,6 +38,9 @@ object FirebaseProvider {
     @Volatile
     private var firestoreInstance: FirebaseFirestore? = null
 
+    @Volatile
+    private var authEmulatorActive: Boolean = false
+
     fun ensureInitialized(context: Context) {
         if (FirebaseApp.getApps(context).isEmpty()) {
             FirebaseApp.initializeApp(context)
@@ -45,7 +49,7 @@ object FirebaseProvider {
 
     /**
      * Returns the single named Cloud Firestore instance configured with strict MEMORY-ONLY caching.
-     * Persistent disk caching (`PersistentCacheSettings`) is explicitly disabled so authenticated
+     * Persistent disk caching (`PersistentCacheSettings`) is explicitly rejected so authenticated
      * user data never lingers in SQLite caches on the device after sign-out or account deletion.
      */
     @Synchronized
@@ -65,8 +69,16 @@ object FirebaseProvider {
                 setLocalCacheSettings(MemoryCacheSettings.newBuilder().build())
             }
         } catch (e: IllegalStateException) {
-            // Settings already applied prior to this accessor on the same process lifecycle.
-            Log.w(TAG, "Firestore settings already locked (${e.javaClass.simpleName}).")
+            if (instance.firestoreSettings.cacheSettings !is MemoryCacheSettings) {
+                throw SecurityException(
+                    "Firestore persistent disk cache is forbidden by LR privacy policy.",
+                    e
+                )
+            }
+            Log.w(TAG, "Firestore settings already locked with MemoryCacheSettings (${e.javaClass.simpleName}).")
+        }
+        check(instance.firestoreSettings.cacheSettings is MemoryCacheSettings) {
+            "Firestore must use MemoryCacheSettings."
         }
         configuredDatabaseId = dbId
         firestoreInstance = instance
@@ -83,15 +95,56 @@ object FirebaseProvider {
         return FirebaseStorage.getInstance()
     }
 
+    /**
+     * Cloud Functions calls are prohibited on the zero-cost Spark plan (LR-SEC-007).
+     */
     fun functions(context: Context): FirebaseFunctions {
-        ensureInitialized(context)
-        return FirebaseFunctions.getInstance()
+        throw UnsupportedOperationException(
+            "Cloud Functions are disabled under LR's strict zero-cost Spark policy."
+        )
     }
 
+    /**
+     * Synchronously terminates the active Firestore client and clears its cache/singleton handle
+     * so no residual documents or listeners survive an account sign-out or account switch (LR-SEC-006).
+     */
+    suspend fun terminateAndClearFirestoreCache(context: Context): Result<Unit> {
+        val db = synchronized(this) {
+            val current = firestoreInstance
+            firestoreInstance = null
+            configuredDatabaseId = null
+            current
+        } ?: return Result.success(Unit)
+        return try {
+            withTimeoutOrNull(2_000L) {
+                db.terminate().awaitResult()
+            }
+            withTimeoutOrNull(2_000L) {
+                runCatching { db.clearPersistence().awaitResult() }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Firestore termination/cleanup failed (${e.javaClass.simpleName}).")
+            Result.failure(e)
+        }
+    }
+
+    @Deprecated(
+        message = "Use suspend terminateAndClearFirestoreCache(context) so cleanup completes deterministically.",
+        replaceWith = ReplaceWith("terminateAndClearFirestoreCache(context)")
+    )
     fun clearFirestoreMemoryCache(context: Context) {
+        val db = synchronized(this) {
+            val current = firestoreInstance
+            firestoreInstance = null
+            configuredDatabaseId = null
+            current
+        }
         runCatching {
-            val db = firestore(context)
-            db.clearPersistence()
+            db?.terminate()
+            db?.clearPersistence()
         }
     }
 
@@ -100,6 +153,8 @@ object FirebaseProvider {
      * Release builds can never redirect Firestore or Auth traffic to a local emulator host.
      */
     fun isEmulatorAllowedInCurrentBuild(): Boolean = BuildConfig.DEBUG
+
+    fun isAuthEmulatorConfigured(): Boolean = BuildConfig.DEBUG && authEmulatorActive
 
     @Synchronized
     fun configureEmulatorForDebugOnly(
@@ -119,6 +174,7 @@ object FirebaseProvider {
         firestore(context).useEmulator(cleanHost, firestorePort)
         if (authPort != null) {
             auth(context).useEmulator(cleanHost, authPort)
+            authEmulatorActive = true
         }
         Log.i(TAG, "Debug-only Firebase emulator binding enabled ($cleanHost:$firestorePort).")
         return true
@@ -172,7 +228,7 @@ object FirebaseProvider {
             code == "ERROR_OPERATION_NOT_ALLOWED" || msg.contains("17006") ->
                 "This sign-in provider is not yet enabled in Firebase Console (Authentication > Sign-in method). Sign in with Google now, or enable this provider in Firebase Console." to true
             code == "ERROR_BILLING_NOT_ENABLED" ->
-                "Phone SMS verification requires SMS/Blaze billing or test phone numbers configured in Firebase Console. Sign in with Google or configure billing in Console." to true
+                "Live SMS verification requires Firebase Blaze billing, which is disabled on LR's zero-cost configuration. Use Google Sign-In or Email & Password." to true
             code == "ERROR_CAPTCHA_CHECK_FAILED" ||
                 code == "ERROR_MISSING_CLIENT_IDENTIFIER" ||
                 code == "ERROR_INVALID_APP_CREDENTIAL" ||
@@ -181,9 +237,9 @@ object FirebaseProvider {
                 msg.contains("17093") ||
                 msg.contains("17499") ||
                 msg.contains("recaptcha", ignoreCase = true) ->
-                "App verification (reCAPTCHA / SMS verification) is not configured for this provider in Firebase Console. Sign in with Google, or enable the provider and reCAPTCHA in Firebase Console." to true
+                "reCAPTCHA app verification is not configured for this provider in Firebase Console. Sign in with Google or Email & Password." to true
             else ->
-                (rawMessage?.takeIf { it.isNotBlank() } ?: "Authentication request failed ($code).") to false
+                (rawMessage?.takeIf { it.isNotBlank() } ?: "Authentication request failed.") to false
         }
     }
 
@@ -196,23 +252,32 @@ object FirebaseProvider {
             "ERROR_INVALID_APP_CREDENTIAL",
             "ERROR_APP_NOT_AUTHORIZED" -> classifyRawAuthFailure(e.errorCode, e.localizedMessage).first
             "ERROR_INVALID_EMAIL" -> "Please enter a valid email address."
-            "ERROR_WRONG_PASSWORD", "ERROR_INVALID_CREDENTIAL" ->
-                "Incorrect credentials. Please verify and try again."
-            "ERROR_USER_NOT_FOUND" -> "No account matches these credentials."
+            // Anti-enumeration uniform message for password / missing account errors
+            "ERROR_WRONG_PASSWORD",
+            "ERROR_INVALID_CREDENTIAL",
+            "ERROR_USER_NOT_FOUND" ->
+                "Incorrect email or password, or no matching sign-in credential was found. Please verify and try again."
+            "ERROR_USER_DISABLED" ->
+                "This account has been disabled. Please review official recovery or support options."
+            "ERROR_USER_TOKEN_EXPIRED",
+            "ERROR_INVALID_USER_TOKEN" ->
+                "Your authentication session expired or was revoked. Please sign in again."
             "ERROR_EMAIL_ALREADY_IN_USE" ->
-                "An account with this email already exists. Sign in with your existing method or link it from Profile > Security."
+                "Unable to create a new account with this email. Sign in with your existing method or link it in Account Security."
             "ERROR_CREDENTIAL_ALREADY_IN_USE" ->
-                "This credential is already linked to another LR account."
+                "This sign-in credential is already associated with another LR account."
             "ERROR_WEAK_PASSWORD" ->
-                "Password does not meet security requirements (minimum 8 characters with letters and numbers)."
+                "Password does not meet security requirements (minimum 8 characters with uppercase, lowercase, and numbers)."
             "ERROR_REQUIRES_RECENT_LOGIN" ->
                 "For your security, please reauthenticate before completing this sensitive change."
             "ERROR_TOO_MANY_REQUESTS", "ERROR_QUOTA_EXCEEDED" ->
-                "Too many verification attempts right now. Please wait before trying again."
+                "Too many attempts right now. Please wait before trying again."
             "ERROR_INVALID_VERIFICATION_CODE" ->
-                "The verification code entered is invalid. Please double-check the SMS code."
+                "The verification code entered is invalid. Please double-check the code."
             "ERROR_SESSION_EXPIRED" ->
-                "The SMS verification session expired. Request a new code."
+                "The verification session expired. Request a new code."
+            "ERROR_NETWORK_REQUEST_FAILED" ->
+                "Network error while verifying authentication. Check connectivity and try again."
             else -> classifyRawAuthFailure(e.errorCode, e.localizedMessage).first
         }
     }

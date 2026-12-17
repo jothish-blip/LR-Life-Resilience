@@ -28,6 +28,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -52,24 +53,24 @@ import com.example.ui.theme.LocalLrColors
 @Composable
 fun LegacyMigrationDialog(
     summary: LegacyRecordSummary,
-    onConfirmUploadAndWipe: () -> Unit,
-    onDeleteWithoutUploading: () -> Unit
+    onDeleteWithoutUploading: () -> Unit,
+    onDismissQuarantined: () -> Unit
 ) {
     val colors = LocalLrColors.current
     AlertDialog(
-        onDismissRequest = {},
+        onDismissRequest = onDismissQuarantined,
         containerColor = colors.elevatedSurface,
         titleContentColor = colors.primaryText,
         textContentColor = colors.secondaryText,
-        title = { Text("Previous local LR records found", style = MaterialTheme.typography.titleLarge) },
+        title = { Text("Unowned local records isolated", style = MaterialTheme.typography.titleLarge) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "An earlier local database exists on this device (${summary.analysisCount} analyses, ${summary.contactCount} trusted contacts, ${summary.checklistCount} checklist items). LR never attaches local records to a cloud account without your explicit consent.",
+                    text = "An earlier unowned local database was found on this device (${summary.analysisCount} analyses, ${summary.contactCount} trusted contacts, ${summary.checklistCount} checklist items).",
                     style = MaterialTheme.typography.bodySmall
                 )
                 Text(
-                    text = "Confirm ownership to upload these records privately to your signed-in account and remove the local database, or delete the legacy local database without uploading.",
+                    text = "Because pre-cloud records lack a verified Firebase account owner, LR keeps them quarantined on this device and will never upload them into your signed-in account.",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.primaryText
                 )
@@ -77,17 +78,19 @@ fun LegacyMigrationDialog(
         },
         confirmButton = {
             LrPrimaryButton(
-                text = "Confirm & upload to my account",
-                onClick = onConfirmUploadAndWipe,
-                testTag = "legacy_migration_confirm_button"
+                text = "Delete legacy data without uploading",
+                onClick = onDeleteWithoutUploading,
+                testTag = "legacy_migration_delete_button"
             )
         },
         dismissButton = {
             TextButton(
-                onClick = onDeleteWithoutUploading,
-                modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("legacy_migration_delete_button")
+                onClick = onDismissQuarantined,
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("legacy_migration_keep_button")
             ) {
-                Text("Delete legacy data without uploading", color = colors.primaryText)
+                Text("Keep quarantined on device", color = colors.primaryText)
             }
         }
     )
@@ -100,8 +103,7 @@ fun LegacyMigrationBanner(
 ) {
     val colors = LocalLrColors.current
     val msg = when (result) {
-        is LegacyMigrationExecutionResult.MigratedAndWiped ->
-            "Migrated ${result.uploadedItems} legacy records to your cloud account and wiped the legacy local database."
+        is LegacyMigrationExecutionResult.QuarantinedUnowned -> result.message
         is LegacyMigrationExecutionResult.DeletedWithoutUpload ->
             "Deleted ${result.deletedItems} legacy local records without uploading."
         is LegacyMigrationExecutionResult.MigrationFailedPreservingLocal ->
@@ -144,8 +146,8 @@ fun AccountDeletionScreen(
     }
 
     val colors = LocalLrColors.current
-    var confirmationText by rememberSaveable { mutableStateOf("") }
-    var reauthError by rememberSaveable { mutableStateOf<String?>(null) }
+    var confirmationText by remember { mutableStateOf("") }
+    var reauthError by remember { mutableStateOf<String?>(null) }
     var showReauthModal by rememberSaveable { mutableStateOf(false) }
 
     val confirmedMatch = confirmationText.trim().equals("DELETE", ignoreCase = false)
@@ -216,9 +218,14 @@ fun AccountDeletionScreen(
                                 "• All cloud-synced analysis history\n" +
                                 "• All trusted contacts and safety checklists\n" +
                                 "• Consent records, report drafts, and security alerts\n" +
-                                "• Your uploaded profile photo and Firebase Auth account",
+                                "• Your Firebase Authentication account and local caches",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.secondaryText
+                        )
+                        Text(
+                            text = "Security disclosure: Fresh authentication (within 5 minutes) is required before any cloud records are touched. On the free Spark plan, other previously signed-in devices remain blocked from new cloud writes once your profile is removed, though short-lived cached tokens on remote devices expire naturally within about 1 hour.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.mutedText
                         )
                     }
                 }

@@ -17,10 +17,11 @@ LR enforces backend multi-tenant isolation in `/firestore.rules` (deployed live 
 - **Strict Field Allow-Lists, Size/Type Caps & Timestamp Bounds**:
   - Uses `hasOnly` / `hasAll` to reject privilege escalation fields (`role`, `isAdmin`, `subscriptionTier`), forbidden secret fields (`password`, `rawSms`, `otp`), and `@DocumentId` `id` keys.
   - Enforces `createdAt <= request.time` and `updatedAt <= request.time` (`isValidTimestamp`) and preserves immutable `uid` and `createdAt` on updates.
-  - Enforces `data.ageEligible == true`, `prefId == 'main'`, and `dataRetentionDays` bounded `1..365`.
+  - Enforces `data.ageEligible == true`, optional integer `age` strictly in `18..120`, `prefId == 'main'`, and `dataRetentionDays` bounded `1..365`.
+  - Rejects orphaned subcollection writes when `/users/{uid}` does not exist (using `getAfter(...)` inside atomic `WriteBatch` onboarding writes).
 
 ### Emulator Verification (`/firestore.test.js`)
-Executed via `FIRESTORE_EMULATOR_HOST="127.0.0.1:8085" node --test firestore.test.js` (**20/20 passed**, see `docs/FIREBASE_EMULATOR_TESTING.md` for full list).
+Executed via `FIRESTORE_EMULATOR_HOST="127.0.0.1:8085" node --test firestore.test.js` (**22/22 passed**, including orphaned subcollection denial and atomic onboarding `WriteBatch` tests).
 
 ---
 

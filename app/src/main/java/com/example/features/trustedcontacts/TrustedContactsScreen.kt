@@ -33,6 +33,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -65,8 +66,8 @@ fun TrustedContactsScreen(
     var showDialog by rememberSaveable { mutableStateOf(false) }
     var editingId by rememberSaveable { mutableStateOf(0L) }
     var editingCloudDocId by rememberSaveable { mutableStateOf<String?>(null) }
-    var nameInput by rememberSaveable { mutableStateOf("") }
-    var phoneInput by rememberSaveable { mutableStateOf("") }
+    var nameInput by remember { mutableStateOf("") }
+    var phoneInput by remember { mutableStateOf("") }
     var relationInput by rememberSaveable { mutableStateOf("Family") }
 
     fun openAdd() {

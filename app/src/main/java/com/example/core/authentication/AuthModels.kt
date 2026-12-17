@@ -25,6 +25,15 @@ sealed interface AuthSessionState {
         val user: AuthUserSummary,
         val verificationEmailSent: Boolean = true
     ) : AuthSessionState
+    data class AuthenticatedProfileLoading(
+        val user: AuthUserSummary,
+        val sessionGeneration: Long
+    ) : AuthSessionState
+    data class ProfileLoadFailed(
+        val user: AuthUserSummary,
+        val reason: String,
+        val sessionGeneration: Long
+    ) : AuthSessionState
     data class AuthenticatedOnboardingIncomplete(
         val user: AuthUserSummary,
         val sessionGeneration: Long
@@ -35,6 +44,8 @@ sealed interface AuthSessionState {
         val sessionGeneration: Long
     ) : AuthSessionState
     data class SessionExpiredOrRevoked(val reason: String) : AuthSessionState
+    data class AccountDisabled(val reason: String) : AuthSessionState
+    data class AuthUnavailable(val reason: String) : AuthSessionState
     data class AccountDeletionInProgress(val stageMessage: String) : AuthSessionState
 }
 
@@ -44,6 +55,7 @@ sealed interface AuthOperationOutcome {
     data object VerificationEmailSent : AuthOperationOutcome
     data object Cancelled : AuthOperationOutcome
     data class RequiresRecentLogin(val message: String) : AuthOperationOutcome
+    data class AccountDisabled(val message: String) : AuthOperationOutcome
     data class Failure(
         val userMessage: String,
         val requiresConsoleActivation: Boolean = false
@@ -53,6 +65,9 @@ sealed interface AuthOperationOutcome {
 object AuthValidators {
     private val EMAIL_REGEX = Regex("^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
     private val E164_REGEX = Regex("^\\+[1-9]\\d{7,14}$")
+
+    const val MIN_ADULT_AGE_YEARS = 18
+    const val MAX_ADULT_AGE_YEARS = 120
 
     fun normalizePhoneToE164(rawInput: String, defaultCountryCode: String = "+91"): String? {
         val cleaned = rawInput.trim()
@@ -85,6 +100,31 @@ object AuthValidators {
         if (!password.any { it.isLowerCase() }) return "Include at least one lowercase letter."
         if (!password.any { it.isDigit() }) return "Include at least one number."
         return null
+    }
+
+    fun validatePasswordConfirmation(password: String, confirmPassword: String): String? {
+        val strengthError = validatePassword(password)
+        if (strengthError != null) return strengthError
+        if (confirmPassword.isEmpty()) return "Confirm your password."
+        if (password != confirmPassword) return "Passwords do not match."
+        return null
+    }
+
+    /**
+     * Validates numeric adult age in years without storing full date of birth.
+     */
+    fun validateAdultAgeYears(rawAge: String): Pair<Int?, String?> {
+        val trimmed = rawAge.trim()
+        if (trimmed.isBlank()) return null to "Enter your age in years."
+        val parsed = trimmed.toIntOrNull()
+            ?: return null to "Enter a valid whole number for age."
+        if (parsed < MIN_ADULT_AGE_YEARS) {
+            return null to "You must be at least 18 years old to register an LR account."
+        }
+        if (parsed > MAX_ADULT_AGE_YEARS) {
+            return null to "Enter an age between 18 and 120."
+        }
+        return parsed to null
     }
 
     fun remainingCooldownSeconds(resendAvailableAtEpochMs: Long, nowMs: Long = System.currentTimeMillis()): Int {

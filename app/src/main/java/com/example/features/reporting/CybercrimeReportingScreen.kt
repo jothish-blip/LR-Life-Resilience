@@ -25,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -51,9 +52,9 @@ fun CybercrimeReportingScreen(
     val context = LocalContext.current
 
     var incidentType by rememberSaveable { mutableStateOf("Financial / UPI Fraud") }
-    var incidentDate by rememberSaveable { mutableStateOf("") }
-    var incidentNotes by rememberSaveable(initialSummary) { mutableStateOf(initialSummary.orEmpty()) }
-    var draftSavedBanner by rememberSaveable { mutableStateOf<String?>(null) }
+    var incidentDate by remember { mutableStateOf("") }
+    var incidentNotes by remember(initialSummary) { mutableStateOf(initialSummary.orEmpty()) }
+    var draftSavedBanner by remember { mutableStateOf<String?>(null) }
 
     Box(
         modifier = Modifier

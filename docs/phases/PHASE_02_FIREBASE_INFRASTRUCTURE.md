@@ -22,36 +22,29 @@
 3. Legacy `lr_safety_database.db`: Never auto-migrated on startup; stays quarantined until explicit authenticated consent (`LegacyRoomMigrationManager`).
 4. `AppCheckHelper`: Separates `isProviderInstalled` from `tokenAttestationVerified`, installs `DebugAppCheckProviderFactory` (debug) / `RecaptchaAppCheckProviderFactory` (release), and logs zero secrets.
 5. `RemoteConfigHelper`: Added `com.google.firebase:firebase-config` via BoM `35.1.0` with safe defaults, 12-hour prod fetch throttle, free-tier model allowlist, banner sanitization, and strict security-override immunity (cannot disable redaction, App Check, UID isolation, or rules).
-6. **Multi-Provider Auth Preparation (`AuthRepository.kt`)**:
-   - **Active**: Google Sign-In (`CredentialManager` + SHA-1 + Web OAuth client).
-   - **Prepared (Spark-compatible, Console setup required)**: Email/Password, Microsoft (`OAuthProvider("microsoft.com")`, zero embedded secrets), and Email-Link Passwordless (`ActionCodeSettings`, zero Dynamic Links).
-   - **Deferred (Blaze SMS required for live delivery)**: Phone SMS OTP.
-   - **Prohibited**: Anonymous Auth (`0` occurrences verified).
+6. **Approved Authentication Setup (`AuthRepository.kt`)**:
+   - **Active**: Google Sign-In (`CredentialManager` + SHA-1 + Web OAuth client) + Email/Password (`password` with `email_verified == true` enforced in Firestore rules).
+   - **Debug-Emulator Only**: Phone SMS OTP (`BuildConfig.DEBUG && FirebaseProvider.isAuthEmulatorConfigured()`); live SMS excluded under Spark policy.
+   - **Removed / Prohibited**: Microsoft (`microsoft.com`), Email-Link (`emailLink`), and Anonymous Auth (`0` occurrences verified).
 7. **Hardened Firestore Rules (`firestore.rules`)**:
    - Added `isEmailVerifiedIfPasswordProvider()` enforcing `email_verified == true` for `password` provider accounts.
    - Added `isAccountNotDeleting(uid)` blocking subcollection writes and profile edits when `users/{uid}.accountStatus == 'DELETING'`, while preserving owner `delete` permissions.
-   - Enforced `<= request.time` timestamp upper bounds on `createdAt`/`updatedAt` across all collections.
-   - Deployed live to `ai-studio-android-lr-817b442a-fef0-47ef-acc1-e9dc0bd794ad` via `DeployRules` RPC.
+   - Enforced `<= request.time` timestamp upper bounds on `createdAt`/`updatedAt`, optional adult `age` `18..120`, orphaned subcollection rejection (`getAfter(...)` for atomic onboarding `WriteBatch`), and deployed live to `ai-studio-android-lr-817b442a-fef0-47ef-acc1-e9dc0bd794ad` via `DeployRules` RPC.
 8. **Emulator / Release Separation & Quota Bounds**:
-   - `FirebaseProvider` enforces `MemoryCacheSettings` (disk SQLite disabled), `BuildConfig.DEBUG`-only emulator guard, and `.limit(...)` caps (`30`–`100`) on every `CloudUserRepository` listener and prune query.
+   - `FirebaseProvider` enforces `MemoryCacheSettings` (disk SQLite disabled), `terminateAndClearFirestoreCache()` cleanup on sign-out/deletion, `BuildConfig.DEBUG`-only emulator guard, and `.limit(...)` caps (`30`–`100`) on every `CloudUserRepository` listener and prune query.
 
 ---
 
-## 3. Verified Phase 02 Test & Build Summary
+## 3. Verified Infrastructure & Test Summary
 
-- `FIRESTORE_EMULATOR_HOST="127.0.0.1:8085" node --test firestore.test.js`: **20/20 tests passed, 0 failed**
+- `FIRESTORE_EMULATOR_HOST="127.0.0.1:8085" node --test firestore.test.js`: **22/22 tests passed, 0 failed**
 - `DeployRules` RPC to live database: **Succeeded**
-- `./gradlew :app:testDebugUnitTest --console=plain`: **54/54 Android tests passed, 0 failed, 0 skipped**
-- `./gradlew :app:assembleDebug --console=plain`: **BUILD SUCCESSFUL**
-- Static security scan (`signInAnonymously`, unconfigured default Firestore instance, `PersistentCacheSettings`): **0 violations in `app/src/main/`**
+- `./gradlew :app:testDebugUnitTest --console=plain`: **63/63 Android tests passed, 0 failed, 0 skipped**
+- `./gradlew :app:assembleDebug :app:lintDebug --console=plain`: **BUILD SUCCESSFUL (0 Lint errors)**
+- Static security scan (`signInAnonymously`, `microsoft.com`, `emailLink`, `deleteUserAccountData`, `PersistentCacheSettings`): **0 violations in `app/src/main/`**
 
 ---
 
-## 4. Phase 03 Readiness Assessment
+## 4. Phase 03 Completion Handoff
 
-**Classification: Conditionally Ready for Phase 03**
-- **Ready immediately**: Google Sign-In, Firestore UID-isolated schema + deployed zero-trust rules, Remote Config Spark feature gating, App Check, AI Logic (`gemini-4-hydrogen` / `gemini-3.5-flash-lite`), client recursive deletion, and 54/54 + 20/20 passing automated checks.
-- **Conditions before full multi-provider Console sign-off**:
-  1. Owner verification of zero-billing / Spark status in Firebase Console.
-  2. Owner activation in Firebase Console for optional Spark providers (`Email/Password`, `Microsoft` Entra ID credentials, `Email-Link` verified HTTPS App Link domain).
-  3. Conscious product decision regarding Blaze-dependent features (`Phone live SMS`, `Cloud Storage` avatars, `Cloud Functions` deletion) before enabling them via Remote Config.
+Completed in **`LR-P03`** (`docs/phases/PHASE_03_AUTHENTICATION.md`). Owner manual checklist in `docs/AUTHENTICATION_MANUAL_TEST_GUIDE.md` covers confirming Email/Password activation in Firebase Console, Spark billing verification, and interactive device testing.

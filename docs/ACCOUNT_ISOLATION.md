@@ -16,14 +16,19 @@ Every LR session enforces strict multi-tenant separation across both Firebase ba
 
 LR enforces a four-layer client isolation barrier whenever authentication changes (`LrMainViewModel`, `LrAppRoot`):
 
-1. **Monotonic `sessionGeneration` + `activeUid`**:
+1. **Monotonic `sessionGeneration` + `isSameSession(originUid, originGen)` (`LR-SEC-004`)**:
    - Incremented inside both `teardownAccountScope()` and `handleAuthUserChanged()`.
-   - Every Firestore snapshot listener, avatar download, analysis save callback (`onSaveResult`), and legacy DB check verifies `sessionGeneration.get() == gen && activeUid == uid` before updating any `StateFlow` or writing to Firestore.
-2. **Immediate `teardownAccountScope()` on Sign-Out / Switch**:
+   - Every Firestore snapshot listener, avatar cleanup, analysis save, OCR, APK, activity, trusted contact, checklist, report, preference, retention, and profile update checks `isSameSession(originUid, originGen)` before updating `StateFlow` or writing to Firestore.
+2. **Cloud Preference Readiness Gate (`LR-SEC-001`)**:
+   - `_cloudPreferencesLoaded` resets to `false` alongside `defaultUnloadedPreferences()` in `teardownAccountScope()`, preventing cross-account leakage of AI consent or retention settings and blocking preference-dependent writes until the owning user's preferences finish loading.
+3. **Immediate `teardownAccountScope()` on Sign-Out / Switch**:
    - Cancels `activeAnalysisJob` and all `sessionJobs` snapshot collectors.
    - Resets all `StateFlow`s (`_allActivity`, `_recentActivity`, `_trustedContacts`, `_checklistStates`, `_consentRecords`, `_cloudReports`, `_cloudNotifications`, `_cloudProfile`, `_selectedResult`, `_legacySummary`, `_analysisState`, OCR states).
-   - Calls `photoManager.clearInMemoryCache()` to discard the active `ImageBitmap` and clears transient `cacheDir` folders (`apk_inspect`, `ocr_tmp`, `share_tmp`, `ocr_cache`).
-3. **Volatile Firestore Memory Cache Purge**:
-   - Because `FirebaseProvider.firestore()` uses `MemoryCacheSettings`, calling `FirebaseProvider.clearFirestoreMemoryCache(appContext)` resets SDK memory state with zero lingering SQLite rows on disk.
-4. **Compose Tree Keying (`key(session.user.uid)`)**:
-   - `LrAppRoot` wraps both `PersonalizedOnboardingScreen` and the entire authenticated `NavHost` + ViewModel bindings in `key(session.user.uid)`, forcing Compose to dispose all screen-local `remember` / `rememberSaveable` states and start a clean navigation backstack on every UID change.
+   - Calls `photoManager.clearInMemoryCache()` and purges transient `cacheDir` folders (`apk_inspect`, `ocr_tmp`, `share_tmp`, `ocr_cache`).
+4. **Deterministic Firestore Client Termination (`LR-SEC-006`)**:
+   - `FirebaseProvider.terminateAndClearFirestoreCache(appContext)` terminates the active Firestore client (with bounded `withTimeoutOrNull(2_000L)`), clears persistence, and resets the singleton handle during sign-out or deletion.
+5. **Volatile PII State (`LR-SEC-010`) & Unowned Legacy DB Quarantine (`LR-SEC-009`)**:
+   - PII, passwords, OTPs, contacts, and analysis/report payloads use volatile `remember` (not `rememberSaveable`), preventing saved-instance Bundle leakage across process restarts.
+   - Unowned legacy Room DBs (`lr_safety_database.db`) enter `QuarantinedUnowned` and can never be uploaded into a newly signed-in user's cloud account.
+6. **Compose Tree Keying (`key(session.user.uid)`)**:
+   - `LrAppRoot` wraps `PersonalizedOnboardingScreen`, `ProfileLoadFailed`, and the entire authenticated `NavHost` + ViewModel bindings in `key(session.user.uid)`, forcing Compose to dispose screen-local `remember` state and start a clean backstack on every UID change.

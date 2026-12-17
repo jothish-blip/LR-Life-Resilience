@@ -25,6 +25,7 @@ function validProfile(uid, ts = safePastDate(5000)) {
     uid,
     firstName: "Asha",
     lastName: "Reddy",
+    age: 26,
     ageEligible: true,
     country: "India",
     stateOrRegion: "Telangana",
@@ -237,7 +238,9 @@ test("08. Password-provider user with email_verified=true succeeds on own docume
 // Case 09
 test("09. Owner analysis create, partial update, @DocumentId 'id' rejection, and delete succeed", async () => {
   const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const analyses = alice.collection("users").doc(ALICE_UID).collection("analyses");
+  const userRoot = alice.collection("users").doc(ALICE_UID);
+  await assertSucceeds(userRoot.set(validProfile(ALICE_UID, safePastDate(5000))));
+  const analyses = userRoot.collection("analyses");
 
   await assertSucceeds(analyses.doc("a1").set(validAnalysis(safePastDate(5000))));
   await assertSucceeds(analyses.doc("a1").update({ saved: true, updatedAt: safePastDate(1000) }));
@@ -294,11 +297,17 @@ test("12. Reject invalid field types and out-of-range numeric/boolean constraint
   const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
   const userRef = alice.collection("users").doc(ALICE_UID);
 
-  // Underage ageEligible=false
+  // Underage ageEligible=false and underage age < 18 or > 120
   await assertFails(userRef.set({ ...validProfile(ALICE_UID), ageEligible: false }));
+  await assertFails(userRef.set({ ...validProfile(ALICE_UID), age: 17 }));
+  await assertFails(userRef.set({ ...validProfile(ALICE_UID), age: 121 }));
+  await assertFails(userRef.set({ ...validProfile(ALICE_UID), age: "25" }));
 
   // Unsupported language code
   await assertFails(userRef.set({ ...validProfile(ALICE_UID), preferredLanguage: "xx" }));
+
+  // Establish active parent doc for subcollection field-validation checks
+  await assertSucceeds(userRef.set(validProfile(ALICE_UID)));
 
   // Invalid dataRetentionDays bounds
   await assertFails(
@@ -355,7 +364,9 @@ test("14. Reject tampered future timestamps exceeding request.time", async () =>
 // Case 15
 test("15. Preferences subcollection permits doc 'main' and denies arbitrary doc IDs", async () => {
   const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const prefs = alice.collection("users").doc(ALICE_UID).collection("preferences");
+  const userRoot = alice.collection("users").doc(ALICE_UID);
+  await assertSucceeds(userRoot.set(validProfile(ALICE_UID)));
+  const prefs = userRoot.collection("preferences");
 
   await assertSucceeds(prefs.doc("main").set(validPreferences()));
   await assertFails(prefs.doc("other").set(validPreferences()));
@@ -365,6 +376,7 @@ test("15. Preferences subcollection permits doc 'main' and denies arbitrary doc 
 test("16. Owner trustedContacts, checklists, consents, reports, and notifications CRUD succeed", async () => {
   const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
   const userRoot = alice.collection("users").doc(ALICE_UID);
+  await assertSucceeds(userRoot.set(validProfile(ALICE_UID)));
   const ts = safePastDate(5000);
 
   await assertSucceeds(userRoot.collection("trustedContacts").doc("c1").set(validContact(ts)));
@@ -489,4 +501,43 @@ test("20. Arbitrary unmodeled subcollections under /users/{uid} fail default-den
   const userRoot = alice.collection("users").doc(ALICE_UID);
   await assertFails(userRoot.collection("privateVault").doc("v1").set({ secret: "x" }));
   await assertFails(userRoot.collection("privateVault").get());
+});
+
+// Case 21
+test("21. Orphaned subcollection writes fail when /users/{uid} does not exist yet", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const userRoot = alice.collection("users").doc(ALICE_UID);
+  const ts = safePastDate(5000);
+
+  await assertFails(userRoot.collection("analyses").doc("orphan").set(validAnalysis(ts)));
+  await assertFails(userRoot.collection("preferences").doc("main").set(validPreferences(ts)));
+  await assertFails(userRoot.collection("trustedContacts").doc("c1").set(validContact(ts)));
+});
+
+// Case 22
+test("22. Atomic onboarding batch creates profile, preferences, consents, and welcome notification together", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const userRoot = alice.collection("users").doc(ALICE_UID);
+  const ts = safePastDate(5000);
+
+  const batch = alice.batch();
+  batch.set(userRoot, validProfile(ALICE_UID, ts));
+  batch.set(userRoot.collection("preferences").doc("main"), validPreferences(ts));
+  batch.set(userRoot.collection("consents").doc("privacy_1"), {
+    consentType: "PRIVACY_DISCLOSURE",
+    granted: true,
+    policyVersion: "2.0",
+    recordedAt: Date.now() - 5000,
+    schemaVersion: 1,
+    updatedAt: ts,
+  });
+  batch.set(userRoot.collection("notifications").doc("welcome_1"), {
+    title: "LR Account Configured",
+    body: "Cloud profile and UID-isolated security sync are active.",
+    category: "ACCOUNT",
+    read: false,
+    schemaVersion: 1,
+    createdAt: ts,
+  });
+  await assertSucceeds(batch.commit());
 });

@@ -52,5 +52,12 @@ abstract class LrDatabase : RoomDatabase() {
                     .also { INSTANCE = it }
             }
         }
+
+        fun closeAndResetInstance() {
+            synchronized(this) {
+                runCatching { INSTANCE?.close() }
+                INSTANCE = null
+            }
+        }
     }
 }

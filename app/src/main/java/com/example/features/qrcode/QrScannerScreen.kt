@@ -86,7 +86,7 @@ fun QrScannerScreen(
         )
     }
     var permissionDeniedOnce by rememberSaveable { mutableStateOf(false) }
-    var decodedPayload by rememberSaveable { mutableStateOf<String?>(null) }
+    var decodedPayload by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(Unit) {
         onDispose { onClearQrOcr() }
