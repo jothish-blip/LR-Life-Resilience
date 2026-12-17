@@ -1,6 +1,7 @@
 package com.example.domain.analysis
 
 import android.util.Log
+import com.example.core.firebase.RemoteConfigHelper
 import com.example.core.localization.AppLanguage
 import com.example.core.security.InputSanitizer
 import com.example.core.security.SanitizationPolicy
@@ -119,25 +120,35 @@ class GeminiSafetyEngine(
         }
     }
 
-    private val primaryModel: GenerativeModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = GeminiModelConfig.PRIMARY_MODEL_NAME,
-            generationConfig = buildConfig(ThinkingLevel.LOW),
-            systemInstruction = safetyAnalystInstruction
-        )
-    }
+    private val modelCache = mutableMapOf<String, GenerativeModel>()
 
-    private val fallbackModel: GenerativeModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = GeminiModelConfig.FALLBACK_MODEL_NAME,
-            generationConfig = buildConfig(ThinkingLevel.MINIMAL),
-            systemInstruction = safetyAnalystInstruction
-        )
+    private fun resolveGenerativeModel(modelName: String, isFallback: Boolean): GenerativeModel {
+        val safeName = if (modelName in RemoteConfigHelper.ALLOWED_FREE_GEMINI_MODELS) {
+            modelName
+        } else {
+            if (!isFallback) GeminiModelConfig.PRIMARY_MODEL_NAME else GeminiModelConfig.FALLBACK_MODEL_NAME
+        }
+        val thinking = if (isFallback) ThinkingLevel.MINIMAL else ThinkingLevel.LOW
+        val cacheKey = "$safeName:$isFallback"
+        return synchronized(modelCache) {
+            modelCache.getOrPut(cacheKey) {
+                Firebase.ai.generativeModel(
+                    modelName = safeName,
+                    generationConfig = buildConfig(thinking),
+                    systemInstruction = safetyAnalystInstruction
+                )
+            }
+        }
     }
 
     private val activeGateway: GeminiModelGateway by lazy {
         customGateway ?: GeminiModelGateway { useFallbackModel, promptText ->
-            val model = if (useFallbackModel) fallbackModel else primaryModel
+            val rc = RemoteConfigHelper.snapshot.value
+            val model = if (useFallbackModel) {
+                resolveGenerativeModel(rc.fallbackGeminiModel, isFallback = true)
+            } else {
+                resolveGenerativeModel(rc.primaryGeminiModel, isFallback = false)
+            }
             val buffer = StringBuilder()
             model.generateContentStream(promptText).collect { chunk ->
                 val delta = chunk.text
@@ -188,6 +199,14 @@ class GeminiSafetyEngine(
         sanitizedInputForAi: String,
         language: AppLanguage
     ): AiEnrichmentOutcome {
+        if (customGateway == null && !RemoteConfigHelper.snapshot.value.aiAssistedFeatureFlag) {
+            return AiEnrichmentOutcome.Fallback(
+                result = baseResult.withAiFallbackLimitation(
+                    "Cloud AI review is temporarily paused by Remote Config; showing local deterministic security checks."
+                ),
+                errorReason = "Cloud AI temporarily paused via Remote Config; local security checks applied."
+            )
+        }
         // Re-enforce EXTERNAL_AI sanitization even if a caller passes partially sanitized text.
         val enforcedRedaction = SensitiveDataRedactor.redactForPolicy(
             input = sanitizedInputForAi,

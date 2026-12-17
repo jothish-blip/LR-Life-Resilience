@@ -23,10 +23,11 @@ data class CoordinatedAnalysisOutcome(
 
 class UniversalAnalysisCoordinator(
     private val context: Context,
-    private val repository: LrRepository,
+    private val repository: LrRepository? = null,
     private val geminiEngine: GeminiSafetyEngine,
     private val isAppCheckReady: () -> Boolean = { AppCheckHelper.isExternalAiPermitted() },
-    private val isNetworkOnline: () -> Boolean = { ConnectivityHelper.isOnline(context) }
+    private val isNetworkOnline: () -> Boolean = { ConnectivityHelper.isOnline(context) },
+    private val onSaveResult: (suspend (AnalysisResult) -> Unit)? = null
 ) {
 
     suspend fun runAnalysis(
@@ -187,9 +188,13 @@ class UniversalAnalysisCoordinator(
             baseResult
         }
 
-        val persistedResult = repository.sanitizeResultForPersistence(finalResult)
+        val persistedResult = sanitizeResultForCloudOrPersistence(finalResult)
         if (prefs.saveAnalysisHistory) {
-            repository.saveAnalysisResult(persistedResult)
+            if (onSaveResult != null) {
+                onSaveResult.invoke(persistedResult)
+            } else {
+                repository?.saveAnalysisResult(persistedResult)
+            }
         }
 
         return CoordinatedAnalysisOutcome(
@@ -197,6 +202,30 @@ class UniversalAnalysisCoordinator(
             aiErrorBanner = aiBanner,
             redactedFieldsNotice = persistenceRedaction.detectedTypes,
             containedMandatorySecret = aiRedaction.containedMandatorySecret
+        )
+    }
+
+    private fun sanitizeResultForCloudOrPersistence(result: AnalysisResult): AnalysisResult {
+        if (repository != null) return repository.sanitizeResultForPersistence(result)
+        fun clean(text: String, maxLen: Int = 800): String {
+            val normalized = com.example.core.security.InputSanitizer.sanitizeInput(text, maxLen)
+            return SensitiveDataRedactor.redactForPolicy(
+                normalized,
+                SanitizationPolicy.FUTURE_CLOUD_SYNC,
+                maskContactIdentifiers = true
+            ).sanitizedText
+        }
+        return result.copy(
+            sanitizedTitle = clean(result.sanitizedTitle, 120).ifBlank { "Analysis item" },
+            summary = clean(result.summary, 800),
+            whyItMatters = clean(result.whyItMatters, 600),
+            observedIndicators = result.observedIndicators.map { clean(it, 240) }.distinct(),
+            inferredIndicators = result.inferredIndicators.map { clean(it, 240) }.distinct(),
+            recommendedActions = result.recommendedActions.map { clean(it, 240) }.distinct(),
+            verificationSteps = result.verificationSteps.map { clean(it, 240) }.distinct(),
+            limitations = result.limitations.map { clean(it, 240) }.distinct(),
+            extractedArtifacts = result.extractedArtifacts.map { clean(it, 240) }.distinct(),
+            technicalDetails = clean(result.technicalDetails, 1600)
         )
     }
 }

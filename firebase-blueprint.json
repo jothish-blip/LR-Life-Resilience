@@ -1,0 +1,240 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile, onboarding details, and consent metadata scoped strictly to Firebase UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "firstName": { "type": "string" },
+        "lastName": { "type": "string" },
+        "ageEligible": { "type": "boolean" },
+        "country": { "type": "string" },
+        "stateOrRegion": { "type": "string" },
+        "cityOrTown": { "type": "string" },
+        "preferredLanguage": { "type": "string", "enum": ["en", "te", "hi"] },
+        "profession": { "type": "string" },
+        "discoverySource": { "type": "string" },
+        "photoStoragePath": { "type": "string" },
+        "photoDownloadUrl": { "type": "string" },
+        "linkedProviders": { "type": "array", "items": { "type": "string" } },
+        "onboardingCompleted": { "type": "boolean" },
+        "privacyAcknowledged": { "type": "boolean" },
+        "aiConsentGranted": { "type": "boolean" },
+        "accountStatus": { "type": "string", "enum": ["ACTIVE", "DELETING"] },
+        "schemaVersion": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "firstName",
+        "lastName",
+        "ageEligible",
+        "country",
+        "stateOrRegion",
+        "preferredLanguage",
+        "profession",
+        "onboardingCompleted",
+        "privacyAcknowledged",
+        "aiConsentGranted",
+        "accountStatus",
+        "schemaVersion",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserPreferencesDoc": {
+      "title": "UserPreferencesDoc",
+      "description": "Cloud-synced account security, AI, history retention, and notification preferences.",
+      "type": "object",
+      "properties": {
+        "themeMode": { "type": "string", "enum": ["LIGHT", "DARK", "SYSTEM"] },
+        "language": { "type": "string", "enum": ["en", "te", "hi"] },
+        "localOnlyProcessing": { "type": "boolean" },
+        "aiAssistedAnalysis": { "type": "boolean" },
+        "externalAiConsentGranted": { "type": "boolean" },
+        "saveAnalysisHistory": { "type": "boolean" },
+        "redactSensitiveInfo": { "type": "boolean" },
+        "dataRetentionDays": { "type": "integer" },
+        "notificationsEnabled": { "type": "boolean" },
+        "safetyRemindersEnabled": { "type": "boolean" },
+        "analysisNotificationsEnabled": { "type": "boolean" },
+        "schemaVersion": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "themeMode",
+        "language",
+        "localOnlyProcessing",
+        "aiAssistedAnalysis",
+        "externalAiConsentGranted",
+        "saveAnalysisHistory",
+        "redactSensitiveInfo",
+        "dataRetentionDays",
+        "notificationsEnabled",
+        "safetyRemindersEnabled",
+        "analysisNotificationsEnabled",
+        "schemaVersion",
+        "updatedAt"
+      ]
+    },
+    "AnalysisRecord": {
+      "title": "AnalysisRecord",
+      "description": "Complete sanitized fraud/cyber-safety analysis record stored under users/{uid}/analyses.",
+      "type": "object",
+      "properties": {
+        "contentType": { "type": "string" },
+        "sanitizedTitle": { "type": "string" },
+        "assessment": { "type": "string" },
+        "threatCategories": { "type": "array", "items": { "type": "string" } },
+        "summary": { "type": "string" },
+        "whyItMatters": { "type": "string" },
+        "observedIndicators": { "type": "array", "items": { "type": "string" } },
+        "inferredIndicators": { "type": "array", "items": { "type": "string" } },
+        "recommendedActions": { "type": "array", "items": { "type": "string" } },
+        "verificationSteps": { "type": "array", "items": { "type": "string" } },
+        "limitations": { "type": "array", "items": { "type": "string" } },
+        "evidenceSources": { "type": "array", "items": { "type": "string" } },
+        "extractedArtifacts": { "type": "array", "items": { "type": "string" } },
+        "technicalDetails": { "type": "string" },
+        "processingMode": { "type": "string" },
+        "analysisTimestamp": { "type": "integer" },
+        "saved": { "type": "boolean" },
+        "syncStatus": { "type": "string" },
+        "schemaVersion": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "contentType",
+        "sanitizedTitle",
+        "assessment",
+        "threatCategories",
+        "summary",
+        "whyItMatters",
+        "observedIndicators",
+        "inferredIndicators",
+        "recommendedActions",
+        "verificationSteps",
+        "limitations",
+        "evidenceSources",
+        "extractedArtifacts",
+        "technicalDetails",
+        "processingMode",
+        "analysisTimestamp",
+        "saved",
+        "syncStatus",
+        "schemaVersion",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TrustedContactDoc": {
+      "title": "TrustedContactDoc",
+      "description": "User-entered trusted safety contact scoped to users/{uid}/trustedContacts.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "phoneOrHandle": { "type": "string" },
+        "relationship": { "type": "string" },
+        "addedAt": { "type": "integer" },
+        "schemaVersion": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "phoneOrHandle", "relationship", "addedAt", "schemaVersion", "createdAt", "updatedAt"]
+    },
+    "SafetyChecklistDoc": {
+      "title": "SafetyChecklistDoc",
+      "description": "Identity hardening checklist item completion state.",
+      "type": "object",
+      "properties": {
+        "checklistId": { "type": "string" },
+        "itemId": { "type": "string" },
+        "checked": { "type": "boolean" },
+        "schemaVersion": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["checklistId", "itemId", "checked", "schemaVersion", "updatedAt"]
+    },
+    "ConsentRecordDoc": {
+      "title": "ConsentRecordDoc",
+      "description": "Auditable privacy, AI, and legacy migration consent record.",
+      "type": "object",
+      "properties": {
+        "consentType": { "type": "string" },
+        "granted": { "type": "boolean" },
+        "policyVersion": { "type": "string" },
+        "recordedAt": { "type": "integer" },
+        "schemaVersion": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["consentType", "granted", "policyVersion", "recordedAt", "schemaVersion", "updatedAt"]
+    },
+    "IncidentReportDoc": {
+      "title": "IncidentReportDoc",
+      "description": "User cybercrime reporting notes and helpline reference tracking.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "category": { "type": "string" },
+        "sanitizedSummary": { "type": "string" },
+        "referenceNumber": { "type": "string" },
+        "status": { "type": "string", "enum": ["DRAFT", "SUBMITTED"] },
+        "schemaVersion": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "category", "sanitizedSummary", "status", "schemaVersion", "createdAt", "updatedAt"]
+    },
+    "NotificationRecordDoc": {
+      "title": "NotificationRecordDoc",
+      "description": "Account-scoped safety alerts and notification log.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "category": { "type": "string" },
+        "read": { "type": "boolean" },
+        "schemaVersion": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "body", "category", "read", "schemaVersion", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated user root document."
+    },
+    "/users/{uid}/preferences/{prefId}": {
+      "schema": { "$ref": "#/entities/UserPreferencesDoc" },
+      "description": "User-synced application preferences (document id: main)."
+    },
+    "/users/{uid}/analyses/{analysisId}": {
+      "schema": { "$ref": "#/entities/AnalysisRecord" },
+      "description": "Sanitized analysis records owned by the user."
+    },
+    "/users/{uid}/trustedContacts/{contactId}": {
+      "schema": { "$ref": "#/entities/TrustedContactDoc" },
+      "description": "Trusted safety contacts owned by the user."
+    },
+    "/users/{uid}/safetyChecklists/{checklistDocId}": {
+      "schema": { "$ref": "#/entities/SafetyChecklistDoc" },
+      "description": "Per-user safety checklist progress."
+    },
+    "/users/{uid}/consents/{consentId}": {
+      "schema": { "$ref": "#/entities/ConsentRecordDoc" },
+      "description": "Auditable consent log entries."
+    },
+    "/users/{uid}/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/IncidentReportDoc" },
+      "description": "User cybercrime reporting records and drafts."
+    },
+    "/users/{uid}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/NotificationRecordDoc" },
+      "description": "Account-scoped security notification feed."
+    }
+  }
+}

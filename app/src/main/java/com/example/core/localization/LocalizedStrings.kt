@@ -102,7 +102,21 @@ data class LrStrings(
     val privacySection: String,
     val notificationsSection: String,
     val trustedContactsSection: String,
-    val aboutSection: String
+    val aboutSection: String,
+    // Auth, Onboarding, Profile & Cloud Sync (Cycle 02)
+    val authWelcomeTitle: String,
+    val authWelcomeSubtitle: String,
+    val authContinueGoogle: String,
+    val authContinuePhone: String,
+    val authContinueEmail: String,
+    val authEmergencyAccess: String,
+    val onboardingStepLabel: String,
+    val profileTitle: String,
+    val accountSecurityTitle: String,
+    val linkedMethodsTitle: String,
+    val cloudSyncTitle: String,
+    val logoutLabel: String,
+    val deleteAccountLabel: String
 )
 
 object LocalizedStrings {
@@ -216,7 +230,20 @@ object LocalizedStrings {
         privacySection = "Privacy",
         notificationsSection = "Notifications",
         trustedContactsSection = "Trusted contacts",
-        aboutSection = "About LR"
+        aboutSection = "About LR",
+        authWelcomeTitle = "Sign in to LR",
+        authWelcomeSubtitle = "Your scam checks, trusted safety contacts, and recovery history are isolated privately per account in Firebase.",
+        authContinueGoogle = "Continue with Google",
+        authContinuePhone = "Continue with Mobile Number",
+        authContinueEmail = "Continue with Email & Password",
+        authEmergencyAccess = "Emergency helpline 1930 & cybercrime portals",
+        onboardingStepLabel = "Profile Setup",
+        profileTitle = "Profile & Account",
+        accountSecurityTitle = "Account & Sign-In Security",
+        linkedMethodsTitle = "Linked sign-in methods",
+        cloudSyncTitle = "Cloud sync",
+        logoutLabel = "Sign out",
+        deleteAccountLabel = "Delete account permanently"
     )
 
     private val hindi = LrStrings(
@@ -323,7 +350,20 @@ object LocalizedStrings {
         privacySection = "गोपनीयता",
         notificationsSection = "सूचनाएं",
         trustedContactsSection = "विश्वसनीय संपर्क",
-        aboutSection = "LR के बारे में"
+        aboutSection = "LR के बारे में",
+        authWelcomeTitle = "LR में साइन इन करें",
+        authWelcomeSubtitle = "आपकी जांच रिपोर्ट, विश्वसनीय संपर्क और सुरक्षा प्राथमिकताएं आपके खाते में सुरक्षित रूप से सिंक रहती हैं।",
+        authContinueGoogle = "Google से जारी रखें",
+        authContinuePhone = "मोबाइल नंबर से जारी रखें",
+        authContinueEmail = "ईमेल और पासवर्ड से जारी रखें",
+        authEmergencyAccess = "आपातकालीन हेल्पलाइन 1930 और साइबर अपराध पोर्टल",
+        onboardingStepLabel = "प्रोफ़ाइल सेटअप",
+        profileTitle = "प्रोफ़ाइल और खाता",
+        accountSecurityTitle = "खाता और साइन-इन सुरक्षा",
+        linkedMethodsTitle = "लिंक किए गए साइन-इन तरीके",
+        cloudSyncTitle = "क्लाउड सिंक",
+        logoutLabel = "साइन आउट करें",
+        deleteAccountLabel = "खाता स्थायी रूप से हटाएं"
     )
 
     private val telugu = LrStrings(
@@ -430,6 +470,19 @@ object LocalizedStrings {
         privacySection = "గోప్యత",
         notificationsSection = "నోటిఫికేషన్లు",
         trustedContactsSection = "నమ్మకమైన పరిచయాలు",
-        aboutSection = "LR గురించి"
+        aboutSection = "LR గురించి",
+        authWelcomeTitle = "LR లో సైన్ ఇన్ చేయండి",
+        authWelcomeSubtitle = "మీ భద్రతా తనిఖీలు, నమ్మకమైన పరిచయాలు మరియు ప్రాధాన్యతలు మీ ఖాతాకు మాత్రమే పరిమితంగా క్లౌడ్‌లో సింక్ అవుతాయి.",
+        authContinueGoogle = "Google తో కొనసాగండి",
+        authContinuePhone = "మొబైల్ నంబర్‌తో కొనసాగండి",
+        authContinueEmail = "ఇమెయిల్ & పాస్‌వర్డ్‌తో కొనసాగండి",
+        authEmergencyAccess = "అత్యవసర హెల్ప్‌లైన్ 1930 & సైబర్ నేరాల పోర్టల్స్",
+        onboardingStepLabel = "ప్రొఫైల్ సెటప్",
+        profileTitle = "ప్రొఫైల్ & ఖాతా",
+        accountSecurityTitle = "ఖాతా & సైన్-ఇన్ భద్రత",
+        linkedMethodsTitle = "లింక్ చేసిన సైన్-ఇన్ పద్ధతులు",
+        cloudSyncTitle = "క్లౌడ్ సింక్",
+        logoutLabel = "సైన్ అవుట్ చేయండి",
+        deleteAccountLabel = "ఖాతాను శాశ్వతంగా తొలగించండి"
     )
 }

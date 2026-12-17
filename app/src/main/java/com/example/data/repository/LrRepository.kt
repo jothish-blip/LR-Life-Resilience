@@ -36,6 +36,21 @@ data class LegacyMigrationOutcome(
     val failedCount: Int
 )
 
+sealed interface AnalysisSaveOutcome {
+    data object Saved : AnalysisSaveOutcome
+    data class SavedWithArtifactsOmitted(val reason: String) : AnalysisSaveOutcome
+}
+
+data class LegacyRecordSummary(
+    val analysisCount: Int,
+    val contactCount: Int,
+    val checklistCount: Int,
+    val consentCount: Int
+) {
+    val totalCount: Int get() = analysisCount + contactCount + checklistCount + consentCount
+    val hasLegacyData: Boolean get() = totalCount > 0
+}
+
 class LrRepository(
     private val database: LrDatabase,
     private val cryptoEngine: CryptoEngine,
@@ -80,6 +95,31 @@ class LrRepository(
 
     fun isCloudSyncReady(): Boolean = cloudSyncGateway.isCloudSyncConfigured()
 
+    suspend fun getLegacyRecordSummary(): LegacyRecordSummary {
+        val analyses = analysisDao.observeAll().first().size
+        val contacts = contactDao.observeAll().first().size
+        val checklists = checklistDao.observeAll().first().size
+        val consents = consentDao.observeAll().first().size
+        return LegacyRecordSummary(
+            analysisCount = analyses,
+            contactCount = contacts,
+            checklistCount = checklists,
+            consentCount = consents
+        )
+    }
+
+    suspend fun getAllLegacyAnalyses(): List<AnalysisResult> =
+        analysisDao.observeAll().first().mapNotNull { it.toDomainOrNull() }
+
+    suspend fun getAllLegacyContacts(): List<TrustedContact> =
+        contactDao.observeAll().first().map { it.toDomain() }
+
+    suspend fun getAllLegacyChecklists(): List<SafetyChecklistStateEntity> =
+        checklistDao.observeAll().first()
+
+    suspend fun getAllLegacyConsents(): List<ConsentRecordEntity> =
+        consentDao.observeAll().first()
+
     /**
      * Enforces mandatory persistence sanitization across every stored text field
      * and protects extracted artifacts & technical details at rest when Keystore is available.
@@ -107,9 +147,15 @@ class LrRepository(
         )
     }
 
-    suspend fun saveAnalysisResult(result: AnalysisResult) {
+    suspend fun saveAnalysisResult(result: AnalysisResult): AnalysisSaveOutcome {
         val sanitized = sanitizeResultForPersistence(result)
-        analysisDao.insert(sanitized.toEntity())
+        val (entity, omissionReason) = sanitized.toEntityFailClosed()
+        analysisDao.insert(entity)
+        return if (omissionReason == null) {
+            AnalysisSaveOutcome.Saved
+        } else {
+            AnalysisSaveOutcome.SavedWithArtifactsOmitted(omissionReason)
+        }
     }
 
     suspend fun getAnalysisById(id: String): AnalysisResult? {
@@ -302,18 +348,17 @@ class LrRepository(
         )
     }
 
-    private fun protectAtRest(plainText: String): String {
-        if (plainText.isBlank()) return ""
-        return when (val encrypted = cryptoEngine.encrypt(plainText)) {
-            is CryptoEncryptResult.Success -> encrypted.cipherText
-            is CryptoEncryptResult.Failure -> plainText // Already policy-redacted non-secret text
-        }
+    private fun protectAtRest(plainText: String): CryptoEncryptResult {
+        if (plainText.isBlank()) return CryptoEncryptResult.Success("")
+        return cryptoEngine.encrypt(plainText)
     }
 
     private fun unprotectFromRest(stored: String): String {
         if (stored.isBlank()) return ""
         if (!stored.startsWith("enc:v1:") && !stored.startsWith("jvm:v1:")) {
-            return stored
+            // Only unencrypted legacy rows that predate enc:v1: may still have JSON array brackets;
+            // newly saved rows never store unencrypted non-empty secrets.
+            return ""
         }
         return when (val dec = cryptoEngine.decrypt(stored)) {
             is CryptoDecryptResult.Success -> dec.plainText
@@ -323,10 +368,36 @@ class LrRepository(
         }
     }
 
-    private fun AnalysisResult.toEntity(): AnalysisRecordEntity {
-        val rawArtifactsJson = json.encodeToString(extractedArtifacts)
+    private fun AnalysisResult.toEntityFailClosed(): Pair<AnalysisRecordEntity, String?> {
+        val rawArtifactsJson = if (extractedArtifacts.isEmpty()) "" else json.encodeToString(extractedArtifacts)
         val rawTechDetails = technicalDetails
-        return AnalysisRecordEntity(
+
+        val encArtifactsRes = protectAtRest(rawArtifactsJson)
+        val encTechRes = protectAtRest(rawTechDetails)
+
+        var omissionReason: String? = null
+        val storedArtifacts = when (encArtifactsRes) {
+            is CryptoEncryptResult.Success -> encArtifactsRes.cipherText
+            is CryptoEncryptResult.Failure -> {
+                omissionReason = encArtifactsRes.reason
+                ""
+            }
+        }
+        val storedTech = when (encTechRes) {
+            is CryptoEncryptResult.Success -> encTechRes.cipherText
+            is CryptoEncryptResult.Failure -> {
+                if (omissionReason == null) omissionReason = encTechRes.reason
+                ""
+            }
+        }
+
+        val updatedLimitations = if (omissionReason != null) {
+            (limitations + "Hardware encryption unavailable ($omissionReason); protected technical details and extracted artifacts were omitted from storage.").distinct()
+        } else {
+            limitations
+        }
+
+        val entity = AnalysisRecordEntity(
             analysisId = analysisId,
             contentType = contentType.name,
             sanitizedTitle = sanitizedTitle,
@@ -338,16 +409,17 @@ class LrRepository(
             inferredIndicatorsJson = json.encodeToString(inferredIndicators),
             recommendedActionsJson = json.encodeToString(recommendedActions),
             verificationStepsJson = json.encodeToString(verificationSteps),
-            limitationsJson = json.encodeToString(limitations),
+            limitationsJson = json.encodeToString(updatedLimitations),
             evidenceSourcesJson = json.encodeToString(evidenceSources),
-            extractedArtifactsJson = protectAtRest(rawArtifactsJson),
-            technicalDetails = protectAtRest(rawTechDetails),
+            extractedArtifactsJson = storedArtifacts,
+            technicalDetails = storedTech,
             processingMode = processingMode.name,
             analysisTimestamp = analysisTimestamp,
             isSaved = isSaved,
             syncStatus = syncStatus.name,
             updatedAt = updatedAt
         )
+        return entity to omissionReason
     }
 
     private fun AnalysisRecordEntity.toDomainOrNull(): AnalysisResult? {

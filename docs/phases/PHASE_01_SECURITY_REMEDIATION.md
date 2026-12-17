@@ -95,4 +95,18 @@ Phase 01 audited the entire existing LR repository (`core/`, `data/`, `domain/`,
 | **Local Pattern-Based PII Redaction Coverage** | `Mitigated, defense-in-depth added` | Best-effort multi-script detection + mandatory review dialog before AI; novel free-form personal names/narratives cannot be 100% caught deterministically. |
 | **Unverified User-Pasted Email Headers** | `Accepted limitation with explanation` | LR parses pasted header text offline without DNS/DKIM key verification and surfaces that limitation explicitly in results. |
 | **External Live URL Reputation / Breach Database API** | `Requires external configuration` | Intentionally disabled in Settings (`SettingsScreen`) until a future backend threat-intelligence proxy is configured. |
-| **Google Sign-In & Firestore Encrypted Cloud Sync** | `Scheduled for Phase 02` | Room v2 (`syncStatus`, `updatedAt`) and `toSanitizedCloudPayload()` are prepared; Auth/Firestore UI & sync engine belong to Phase 02. |
+| **Google Sign-In & Firestore Encrypted Cloud Sync** | `Executed in Cycle 02 (Phase 02–04)` | Room v2 (`syncStatus`, `updatedAt`) and `toSanitizedCloudPayload()` migrated into Firestore-authoritative architecture. |
+
+---
+
+## 4. Workstream Zero — Pre-Firebase Security Gate Closures (`LR-C02`)
+
+Before provisioning Firebase infrastructure in Cycle 02, the following remaining Phase 01 defects were closed and regression-tested:
+
+1. **Eliminated Plaintext Fallback in `LrRepository.protectAtRest()`**: Replaced `CryptoEncryptResult.Failure -> plainText` with fail-closed omission (`AnalysisSaveOutcome.SavedWithArtifactsOmitted`), ensuring unencrypted `extractedArtifactsJson` and `technicalDetails` are never persisted to SQLite when `AndroidKeyStore` encryption is unavailable.
+2. **Eliminated False Success in `DisabledCloudSyncGateway`**: `pullSanitizedAnalysisRecords()` and `deleteAllRemoteUserData()` now return `Result.failure(UnsupportedOperationException(...))` instead of `Result.success`.
+3. **Removed Unprompted Legacy Auto-Migration on Startup**: Removed silent startup `migrateLegacyTrustedContacts()` execution from `LrMainViewModel.init`, preparing explicit authenticated user consent and ownership checks for legacy Room migration.
+4. **Hardened `AppCheckHelper` Attestation State**: Separated `isProviderInstalled` from `tokenAttestationVerified` (populated only via real `FirebaseAppCheck.getInstance().getAppCheckToken(forceRefresh)` checks), isolated debug provider/token configuration strictly under `BuildConfig.DEBUG`, and ensured tokens are never logged.
+5. **Verified Gemini Model Configuration**: Confirmed `GeminiModelConfig` uses `gemini-4-hydrogen` (`ThinkingLevel.LOW`, 25s timeout) and `gemini-3.5-flash-lite` (`ThinkingLevel.MINIMAL`, 35s timeout) via `Firebase.ai`.
+6. **Cycle 02 Verification**: All Workstream Zero and Phase 01 security invariants remain green across the expanded Cycle 02 regression suite (**48/48 tests passing**, **0 Lint errors**).
+

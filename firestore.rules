@@ -1,0 +1,327 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isEmailVerifiedIfPasswordProvider() {
+      return !('firebase' in request.auth.token) ||
+        !('sign_in_provider' in request.auth.token.firebase) ||
+        request.auth.token.firebase.sign_in_provider != 'password' ||
+        request.auth.token.email_verified == true;
+    }
+
+    function isOwnerVerified(uid) {
+      return isOwner(uid) && isEmailVerifiedIfPasswordProvider();
+    }
+
+    function isAccountNotDeleting(uid) {
+      return !exists(/databases/$(database)/documents/users/$(uid)) ||
+        get(/databases/$(database)/documents/users/$(uid)).data.accountStatus != 'DELETING';
+    }
+
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidTimestamp(val) {
+      return val is timestamp && val <= request.time;
+    }
+
+    function isValidUserProfile(data, uid) {
+      return data.keys().hasOnly([
+        'uid', 'firstName', 'lastName', 'ageEligible', 'country',
+        'stateOrRegion', 'cityOrTown', 'preferredLanguage', 'profession',
+        'discoverySource', 'photoStoragePath', 'photoDownloadUrl',
+        'linkedProviders', 'onboardingCompleted', 'privacyAcknowledged',
+        'aiConsentGranted', 'accountStatus', 'schemaVersion',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasAll([
+        'uid', 'firstName', 'lastName', 'ageEligible', 'country',
+        'stateOrRegion', 'preferredLanguage', 'profession',
+        'onboardingCompleted', 'privacyAcknowledged', 'aiConsentGranted',
+        'accountStatus', 'schemaVersion', 'createdAt', 'updatedAt'
+      ]) &&
+      data.uid == uid &&
+      isNonEmptyString(data.firstName, 80) &&
+      isNonEmptyString(data.lastName, 80) &&
+      data.ageEligible == true &&
+      isNonEmptyString(data.country, 80) &&
+      isNonEmptyString(data.stateOrRegion, 80) &&
+      isOptionalString(data, 'cityOrTown', 80) &&
+      data.preferredLanguage in ['en', 'te', 'hi'] &&
+      isNonEmptyString(data.profession, 80) &&
+      isOptionalString(data, 'discoverySource', 80) &&
+      isOptionalString(data, 'photoStoragePath', 256) &&
+      isOptionalString(data, 'photoDownloadUrl', 512) &&
+      (!('linkedProviders' in data) || (data.linkedProviders is list && data.linkedProviders.size() <= 5)) &&
+      data.onboardingCompleted is bool &&
+      data.privacyAcknowledged is bool &&
+      data.aiConsentGranted is bool &&
+      data.accountStatus in ['ACTIVE', 'DELETING'] &&
+      data.schemaVersion is int &&
+      data.schemaVersion >= 1 &&
+      isValidTimestamp(data.createdAt) &&
+      isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPreferences(data) {
+      return data.keys().hasOnly([
+        'themeMode', 'language', 'localOnlyProcessing', 'aiAssistedAnalysis',
+        'externalAiConsentGranted', 'saveAnalysisHistory', 'redactSensitiveInfo',
+        'dataRetentionDays', 'notificationsEnabled', 'safetyRemindersEnabled',
+        'analysisNotificationsEnabled', 'schemaVersion', 'updatedAt'
+      ]) &&
+      data.keys().hasAll([
+        'themeMode', 'language', 'localOnlyProcessing', 'aiAssistedAnalysis',
+        'externalAiConsentGranted', 'saveAnalysisHistory', 'redactSensitiveInfo',
+        'dataRetentionDays', 'notificationsEnabled', 'safetyRemindersEnabled',
+        'analysisNotificationsEnabled', 'schemaVersion', 'updatedAt'
+      ]) &&
+      data.themeMode in ['LIGHT', 'DARK', 'SYSTEM'] &&
+      data.language in ['en', 'te', 'hi'] &&
+      data.localOnlyProcessing is bool &&
+      data.aiAssistedAnalysis is bool &&
+      data.externalAiConsentGranted is bool &&
+      data.saveAnalysisHistory is bool &&
+      data.redactSensitiveInfo is bool &&
+      data.dataRetentionDays is int &&
+      data.dataRetentionDays >= 1 &&
+      data.dataRetentionDays <= 365 &&
+      data.notificationsEnabled is bool &&
+      data.safetyRemindersEnabled is bool &&
+      data.analysisNotificationsEnabled is bool &&
+      data.schemaVersion is int &&
+      data.schemaVersion >= 1 &&
+      isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAnalysis(data) {
+      return data.keys().hasOnly([
+        'contentType', 'sanitizedTitle', 'assessment', 'threatCategories',
+        'summary', 'whyItMatters', 'observedIndicators', 'inferredIndicators',
+        'recommendedActions', 'verificationSteps', 'limitations',
+        'evidenceSources', 'extractedArtifacts', 'technicalDetails',
+        'processingMode', 'analysisTimestamp', 'saved', 'syncStatus',
+        'schemaVersion', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasAll([
+        'contentType', 'sanitizedTitle', 'assessment', 'threatCategories',
+        'summary', 'whyItMatters', 'observedIndicators', 'inferredIndicators',
+        'recommendedActions', 'verificationSteps', 'limitations',
+        'evidenceSources', 'extractedArtifacts', 'technicalDetails',
+        'processingMode', 'analysisTimestamp', 'saved', 'syncStatus',
+        'schemaVersion', 'createdAt', 'updatedAt'
+      ]) &&
+      isNonEmptyString(data.contentType, 40) &&
+      isNonEmptyString(data.sanitizedTitle, 120) &&
+      isNonEmptyString(data.assessment, 40) &&
+      data.threatCategories is list && data.threatCategories.size() <= 12 &&
+      data.summary is string && data.summary.size() <= 800 &&
+      data.whyItMatters is string && data.whyItMatters.size() <= 600 &&
+      data.observedIndicators is list && data.observedIndicators.size() <= 25 &&
+      data.inferredIndicators is list && data.inferredIndicators.size() <= 25 &&
+      data.recommendedActions is list && data.recommendedActions.size() <= 25 &&
+      data.verificationSteps is list && data.verificationSteps.size() <= 25 &&
+      data.limitations is list && data.limitations.size() <= 25 &&
+      data.evidenceSources is list && data.evidenceSources.size() <= 20 &&
+      data.extractedArtifacts is list && data.extractedArtifacts.size() <= 25 &&
+      data.technicalDetails is string && data.technicalDetails.size() <= 1600 &&
+      isNonEmptyString(data.processingMode, 40) &&
+      data.analysisTimestamp is int && data.analysisTimestamp >= 0 &&
+      data.saved is bool &&
+      isNonEmptyString(data.syncStatus, 32) &&
+      data.schemaVersion is int && data.schemaVersion >= 1 &&
+      isValidTimestamp(data.createdAt) &&
+      isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidTrustedContact(data) {
+      return data.keys().hasOnly([
+        'name', 'phoneOrHandle', 'relationship', 'addedAt',
+        'schemaVersion', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasAll([
+        'name', 'phoneOrHandle', 'relationship', 'addedAt',
+        'schemaVersion', 'createdAt', 'updatedAt'
+      ]) &&
+      isNonEmptyString(data.name, 80) &&
+      data.phoneOrHandle is string && data.phoneOrHandle.size() <= 64 &&
+      isNonEmptyString(data.relationship, 40) &&
+      data.addedAt is int && data.addedAt >= 0 &&
+      data.schemaVersion is int && data.schemaVersion >= 1 &&
+      isValidTimestamp(data.createdAt) &&
+      isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidChecklist(data) {
+      return data.keys().hasOnly([
+        'checklistId', 'itemId', 'checked', 'schemaVersion', 'updatedAt'
+      ]) &&
+      data.keys().hasAll([
+        'checklistId', 'itemId', 'checked', 'schemaVersion', 'updatedAt'
+      ]) &&
+      isNonEmptyString(data.checklistId, 64) &&
+      isNonEmptyString(data.itemId, 64) &&
+      data.checked is bool &&
+      data.schemaVersion is int && data.schemaVersion >= 1 &&
+      isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidConsent(data) {
+      return data.keys().hasOnly([
+        'consentType', 'granted', 'policyVersion', 'recordedAt',
+        'schemaVersion', 'updatedAt'
+      ]) &&
+      data.keys().hasAll([
+        'consentType', 'granted', 'policyVersion', 'recordedAt',
+        'schemaVersion', 'updatedAt'
+      ]) &&
+      isNonEmptyString(data.consentType, 64) &&
+      data.granted is bool &&
+      isNonEmptyString(data.policyVersion, 20) &&
+      data.recordedAt is int && data.recordedAt >= 0 &&
+      data.schemaVersion is int && data.schemaVersion >= 1 &&
+      isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidReport(data) {
+      return data.keys().hasOnly([
+        'title', 'category', 'sanitizedSummary', 'referenceNumber',
+        'status', 'schemaVersion', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasAll([
+        'title', 'category', 'sanitizedSummary', 'status',
+        'schemaVersion', 'createdAt', 'updatedAt'
+      ]) &&
+      isNonEmptyString(data.title, 120) &&
+      isNonEmptyString(data.category, 60) &&
+      data.sanitizedSummary is string && data.sanitizedSummary.size() <= 1200 &&
+      isOptionalString(data, 'referenceNumber', 64) &&
+      data.status in ['DRAFT', 'SUBMITTED'] &&
+      data.schemaVersion is int && data.schemaVersion >= 1 &&
+      isValidTimestamp(data.createdAt) &&
+      isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasOnly([
+        'title', 'body', 'category', 'read', 'schemaVersion', 'createdAt'
+      ]) &&
+      data.keys().hasAll([
+        'title', 'body', 'category', 'read', 'schemaVersion', 'createdAt'
+      ]) &&
+      isNonEmptyString(data.title, 120) &&
+      data.body is string && data.body.size() <= 500 &&
+      isNonEmptyString(data.category, 40) &&
+      data.read is bool &&
+      data.schemaVersion is int && data.schemaVersion >= 1 &&
+      isValidTimestamp(data.createdAt);
+    }
+
+    // Strict per-UID user root & subcollections with email-verified and DELETING guards
+    match /users/{uid} {
+      allow get: if isOwnerVerified(uid);
+      allow list: if false;
+      allow create: if isOwnerVerified(uid) &&
+        isValidUserProfile(request.resource.data, uid) &&
+        request.resource.data.accountStatus == 'ACTIVE';
+      allow update: if isOwnerVerified(uid) &&
+        resource.data.accountStatus != 'DELETING' &&
+        isValidUserProfile(request.resource.data, uid) &&
+        request.resource.data.uid == resource.data.uid &&
+        request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if isOwnerVerified(uid);
+
+      match /preferences/{prefId} {
+        allow get, list: if isOwnerVerified(uid);
+        allow create, update: if isOwnerVerified(uid) &&
+          isAccountNotDeleting(uid) &&
+          prefId == 'main' &&
+          isValidPreferences(request.resource.data);
+        allow delete: if isOwnerVerified(uid);
+      }
+
+      match /analyses/{analysisId} {
+        allow get, list: if isOwnerVerified(uid);
+        allow create: if isOwnerVerified(uid) &&
+          isAccountNotDeleting(uid) &&
+          isValidAnalysis(request.resource.data);
+        allow update: if isOwnerVerified(uid) &&
+          isAccountNotDeleting(uid) &&
+          isValidAnalysis(request.resource.data) &&
+          request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isOwnerVerified(uid);
+      }
+
+      match /trustedContacts/{contactId} {
+        allow get, list: if isOwnerVerified(uid);
+        allow create: if isOwnerVerified(uid) &&
+          isAccountNotDeleting(uid) &&
+          isValidTrustedContact(request.resource.data);
+        allow update: if isOwnerVerified(uid) &&
+          isAccountNotDeleting(uid) &&
+          isValidTrustedContact(request.resource.data) &&
+          request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isOwnerVerified(uid);
+      }
+
+      match /safetyChecklists/{checklistDocId} {
+        allow get, list: if isOwnerVerified(uid);
+        allow create, update: if isOwnerVerified(uid) &&
+          isAccountNotDeleting(uid) &&
+          isValidChecklist(request.resource.data);
+        allow delete: if isOwnerVerified(uid);
+      }
+
+      match /consents/{consentId} {
+        allow get, list: if isOwnerVerified(uid);
+        allow create, update: if isOwnerVerified(uid) &&
+          isAccountNotDeleting(uid) &&
+          isValidConsent(request.resource.data);
+        allow delete: if isOwnerVerified(uid);
+      }
+
+      match /reports/{reportId} {
+        allow get, list: if isOwnerVerified(uid);
+        allow create: if isOwnerVerified(uid) &&
+          isAccountNotDeleting(uid) &&
+          isValidReport(request.resource.data);
+        allow update: if isOwnerVerified(uid) &&
+          isAccountNotDeleting(uid) &&
+          isValidReport(request.resource.data) &&
+          request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isOwnerVerified(uid);
+      }
+
+      match /notifications/{notificationId} {
+        allow get, list: if isOwnerVerified(uid);
+        allow create: if isOwnerVerified(uid) &&
+          isAccountNotDeleting(uid) &&
+          isValidNotification(request.resource.data);
+        allow update: if isOwnerVerified(uid) &&
+          isAccountNotDeleting(uid) &&
+          isValidNotification(request.resource.data) &&
+          request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isOwnerVerified(uid);
+      }
+    }
+
+    // Default deny everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

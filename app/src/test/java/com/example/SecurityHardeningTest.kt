@@ -390,4 +390,24 @@ class SecurityHardeningTest {
         )
         assertFalse(res.extractedArtifacts.joinToString("\n").contains("superSecretToken999"))
     }
+
+    @Test
+    fun `disabled cloud sync gateway never reports false success on remote pull or deletion`() = runTest {
+        val pull = com.example.data.repository.DisabledCloudSyncGateway.pullSanitizedAnalysisRecords("uid-1")
+        val push = com.example.data.repository.DisabledCloudSyncGateway.pushTrustedContacts("uid-1", emptyList())
+        val delete = com.example.data.repository.DisabledCloudSyncGateway.deleteAllRemoteUserData("uid-1")
+        assertTrue(pull.isFailure)
+        assertTrue(push.isFailure)
+        assertTrue(delete.isFailure)
+        assertFalse(com.example.data.repository.DisabledCloudSyncGateway.isCloudSyncConfigured())
+    }
+
+    @Test
+    fun `app check helper distinguishes installation from token verification and stays closed uninitialized`() {
+        com.example.core.security.AppCheckHelper.resetForTest()
+        val initial = com.example.core.security.AppCheckHelper.getStatus()
+        assertFalse(initial.isProviderInstalled)
+        assertFalse(initial.tokenAttestationVerified)
+        assertFalse(com.example.core.security.AppCheckHelper.isExternalAiPermitted())
+    }
 }

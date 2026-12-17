@@ -1,0 +1,57 @@
+# Firebase Configuration — LR (Life & Resilience)
+
+This document details the provisioned Firebase infrastructure, Remote Config safety gates, and client wiring for LR (`LR-P02`).
+
+---
+
+## 1. Provisioned Project & Client Config
+
+- **Firebase Project ID**: `gen-lang-client-0489032990` (Project Number `366025025785`)
+- **Android Application ID**: `com.aistudio.liferesilience.lrwqvm` (`namespace = "com.example"`)
+- **Provisioned Products**: `firestore`, `ai_logic` (+ `firebase-config` Remote Config SDK via BoM `35.1.0`)
+- **Named Firestore Database ID**: `ai-studio-android-lr-817b442a-fef0-47ef-acc1-e9dc0bd794ad`
+- **Config Artifacts**:
+  - `app/google-services.json` — Contains Android OAuth client bound to debug keystore SHA-1 (`6e:f8:32:dd:99:80:da:ca:37:07:bc:d0:b4:09:1f:14:ff:47:6a:30`) and Web OAuth client (`366025025785-l1r40ric0nc401815g95i1cffaoj833o.apps.googleusercontent.com`).
+  - `app/src/main/res/values/firebase_applet_config.xml` — Provides `firestore_database_id` (`ai-studio-android-lr-817b442a-fef0-47ef-acc1-e9dc0bd794ad`), `recaptcha_site_key` (`6Lf420kuAAAAAGlzFNawx_UW3YuUHAE3qcTxY843`), and Google App / Web OAuth resources.
+  - `/firebase.json` — Binds single named Firestore database (`ai-studio-android-lr-817b442a-fef0-47ef-acc1-e9dc0bd794ad`, `firestore.rules`, `firestore.indexes.json`), `storage` (`storage.rules`), `functions` (`functions/`), and local Firestore emulator (`127.0.0.1:8085`).
+  - `/firebase-blueprint.json` — Canonical entity & path schema for all Firestore user collections.
+
+---
+
+## 2. Single Named Firestore, Memory-Only Cache & Emulator Guard (`FirebaseProvider`)
+
+All runtime Firebase SDK entry points flow through `com.example.core.firebase.FirebaseProvider`:
+- `FirebaseProvider.firestore(context)` resolves `FirebaseFirestore.getInstance(dbId)` using `R.string.firestore_database_id` and configures **`MemoryCacheSettings`** (persistent disk SQLite caching disabled).
+- Default `(default)` database calls (`FirebaseFirestore.getInstance()`, `Firebase.firestore`) and `PersistentCacheSettings` are strictly prohibited across `app/src/main/`.
+- `FirebaseProvider.configureEmulatorForDebugOnly(...)` blocks non-debug builds and accepts only loopback hosts (`127.0.0.1`, `localhost`, `10.0.2.2`), never auto-enabling in release builds.
+
+---
+
+## 3. Firebase Remote Config (`RemoteConfigHelper`)
+
+- Managed via `com.google.firebase:firebase-config` (`DEFAULT_VALUES` + 12-hour release fetch interval `43,200s`; `300s` debug).
+- **Spark-Safe Feature Flags**:
+  - `cloud_sync_enabled = true`, `ai_assisted_feature_flag = true`, `google_auth_enabled = true`
+  - `profile_photo_upload_enabled = false` (Storage deferred; initials avatar fallback)
+  - `cloud_functions_deletion_enabled = false` (Functions deferred; client recursive Firestore + Auth deletion)
+  - `phone_otp_live_sms_enabled = false` (live SMS OTP deferred for Blaze billing)
+  - `email_password_auth_enabled = false`, `microsoft_auth_enabled = false`, `email_link_auth_enabled = false` (awaiting Firebase Console toggle)
+- **Security-Override Immunity**: Only allowlisted free-tier Gemini models (`gemini-4-hydrogen`, `gemini-3.5-flash-lite`) are accepted; Remote Config can never disable redaction, App Check, UID isolation, or Firestore security rules.
+
+---
+
+## 4. Firebase App Check & AI Logic
+
+- **`AppCheckHelper`**: Installs `DebugAppCheckProviderFactory` in debug builds and `RecaptchaAppCheckProviderFactory.getInstance(siteKey)` in release builds, keeping `isProviderInstalled` distinct from verified token attestation (`probeTokenAttestation`).
+- **Gemini AI Logic**: Uses `Firebase.ai` (`gemini-4-hydrogen` primary, `gemini-3.5-flash-lite` transient fallback) with zero embedded `GEMINI_API_KEY`.
+
+---
+
+## 5. Deployment Status vs. Firebase Console Prerequisites
+
+| Component | Current Status | Notes |
+|---|---|---|
+| Firebase Project, Named DB, AI Logic, Google Sign-In OAuth, Remote Config SDK | **Provisioned & active (No-Cost)** | Configured in `google-services.json`, `firebase_applet_config.xml`, and `RemoteConfigHelper`. |
+| Firestore Security Rules (`firestore.rules`) | **Hardened & Deployed Live** | Deployed to `ai-studio-android-lr-817b442a-fef0-47ef-acc1-e9dc0bd794ad` via `DeployRules`; verified `20/20` on emulator. |
+| Email/Password, Microsoft (`microsoft.com`), Email-Link Auth | **Client prepared; Console activation needed** | Zero-cost on Spark; enable in Firebase Console (+ Entra ID for Microsoft & HTTPS App Link domain for Email-Link). |
+| Phone Live SMS OTP, Cloud Storage (`storage.rules`), Cloud Functions (`deleteUserAccountData`) | **Deferred (Blaze billing excluded in Phase 02)** | Safely gated off via `RemoteConfigHelper` defaults (`false`); initials avatar & verified client deletion active. |

@@ -71,7 +71,8 @@ data class TrustedContact(
     val relationship: String,
     val addedAt: Long,
     val isLegacyUnencrypted: Boolean = false,
-    val decryptionError: String? = null
+    val decryptionError: String? = null,
+    val cloudDocId: String? = null
 )
 
 @Serializable

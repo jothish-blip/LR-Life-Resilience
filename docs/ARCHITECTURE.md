@@ -1,41 +1,55 @@
 # Architecture — LR (Life & Resilience)
 
-LR uses a modular **Clean Architecture + MVVM** structure inside the `com.example` package, separating pure Kotlin analysis engines, Android platform integrations, fail-closed encrypted/Room storage, and Jetpack Compose UI.
+LR uses a modular **Clean Architecture + MVVM** structure inside package `com.example` (`applicationId = "com.aistudio.liferesilience.lrwqvm"`), separating Firebase authentication and UID-isolated cloud storage from pure Kotlin fraud analyzers, Android hardware integrations, and monochromatic Jetpack Compose UI.
 
 ---
 
 ## 1. Layer Breakdown
 
 ```text
-UI / Features (Jetpack Compose)
-   └── LrMainViewModel (StateFlow + Coroutines + Application context)
-          └── LrRepository (Room v2 + CryptoManager + UserPreferencesRepository + Temp Cleanup)
-          └── UniversalAnalysisCoordinator
-                 ├── InputSanitizer & SensitiveDataRedactor (6 Sanitization Policies)
-                 ├── Local Deterministic Analyzers (Pure Kotlin / Android PackageManager / ML Kit)
-                 └── GeminiSafetyEngine (Optional Firebase AI Logic + AppCheckHelper Gate)
+UI / Navigation Shell (LrAppRoot + key(session.user.uid))
+   ├── Pre-Auth Shell (AuthFlowRoot / Unauth Emergency 1930)
+   ├── Personalized 6-Step Onboarding (PersonalizedOnboardingScreen)
+   └── Authenticated Workspace (Home, Analyze, Activity, Safety, Settings, Profile, AccountLifecycle)
+          └── LrMainViewModel (sessionGeneration + activeUid + StateFlow)
+                 ├── AuthRepository (Credential Manager Google, Phone OTP, Email/Password)
+                 ├── CloudUserRepository (Named Firestore DB + MemoryCacheSettings)
+                 ├── ProfilePhotoManager (Firebase Storage + Volatile Memory Cache)
+                 ├── LegacyRoomMigrationManager (Explicit-Consent Legacy DB Upload & Wipe)
+                 ├── DevicePreferencesRepository (Non-User Theme & Language DataStore)
+                 └── UniversalAnalysisCoordinator
+                        ├── InputSanitizer & SensitiveDataRedactor (6 Policies)
+                        ├── On-Device Deterministic Analyzers + ML Kit / CameraX / PackageManager
+                        └── GeminiSafetyEngine (Firebase.ai + AppCheckHelper Gate)
 ```
 
-### Presentation Layer (`features/`, `core/navigation/`, `core/design/`, `ui/theme/`)
-- **State Holder**: `LrMainViewModel` (`AndroidViewModel`) exposes immutable `StateFlow` streams (`preferences`, `analyzeUiState`, `qrOcrState`, `analysisHistory`, `trustedContacts`, `checklistStates`, `qrScanState`, `installedAppsState`, `contactSaveError`, `legacyMigrationNotice`), awaits initial DataStore preferences before startup retention pruning and legacy contact migration, and executes async work on `viewModelScope`.
-- **Type-Safe Navigation (`LrRoutes.kt`, `LrAppRoot.kt`)**: Uses `@Serializable` route objects (`OnboardingRoute`, `HomeRoute`, `AnalyzeRoute`, `ResultRoute`, `QrScannerRoute`, `ApkInspectorRoute`, `ActivityRoute`, `SafetyRoute`, `IdentityRoute`, `ReportingRoute`, `TrustedContactsRoute`, `SettingsRoute`, `AttackLabRoute`).
-- **System Share Intake**: `MainActivity` validates incoming `ACTION_SEND` (`text/plain` length bounds and `content://` image URI schemes) and forwards sanitized intake requests directly into `LrMainViewModel`.
+### Presentation & Navigation Layer (`core/navigation/`, `features/`, `core/design/`, `ui/theme/`)
+- **UID-Isolated Root Shell (`LrAppRoot.kt`)**: Observes `AuthSessionState` from `LrMainViewModel` and routes strictly across:
+  - `Initializing` / `AccountDeletionInProgress`
+  - `Unauthenticated` / `Authenticating` / `AwaitingPhoneVerification` / `AwaitingEmailVerification` / `SessionExpiredOrRevoked` (using `DeviceOnlySettings` for shell theme/language and exposing an emergency-only `CybercrimeReportingScreen` shortcut without account drafts)
+  - `AuthenticatedOnboardingIncomplete` (keyed by `uid`, launching `PersonalizedOnboardingScreen`)
+  - `AuthenticatedOnboardingComplete` (keyed by `uid`, hosting the Navigation Compose graph, `LegacyMigrationDialog` if an unmigrated local DB exists, and authenticated `ACTION_SEND` share intake)
+- **Type-Safe Navigation (`LrRoutes.kt`)**: `@Serializable` destinations (`HomeRoute`, `ProfileRoute`, `AccountSecurityRoute`, `AccountDeletionRoute`, `AnalyzeRoute`, `ActivityRoute`, `SafetyRoute`, `SettingsRoute`, `AnalysisResultRoute`, `QrScannerRoute`, `ApkInspectorRoute`, `IdentitySafetyRoute`, `CybercrimeReportRoute`, `TrustedContactsRoute`, `AttackLabRoute`).
+
+### Authentication & Firebase Core (`core/authentication/`, `core/firebase/`, `core/security/`)
+- **`AuthRepository`**: Handles Jetpack Credential Manager (`GetGoogleIdOption` / `GetSignInWithGoogleOption`), Firebase Phone Auth SMS OTP (`PhoneAuthProvider`), Email/Password sign-in/registration/password-reset/email-verification, credential linking/unlinking, recent-login reauthentication, and complete sign-out (`ClearCredentialStateRequest` + `FirebaseAuth.signOut()`). Never calls `signInAnonymously()`.
+- **`FirebaseProvider`**: Initializes and configures named Firestore database `ai-studio-android-lr-817b442a-fef0-47ef-acc1-e9dc0bd794ad` (`R.string.firestore_database_id`) with **`MemoryCacheSettings`** (disk persistence disabled), plus Firebase Auth, Cloud Storage, Cloud Functions, and user-safe exception mapping.
+- **`AppCheckHelper`**: Installs `DebugAppCheckProviderFactory` (`BuildConfig.DEBUG`) or `RecaptchaAppCheckProviderFactory` (`R.string.recaptcha_site_key` in release) and tracks `isProviderInstalled` separately from `tokenAttestationVerified`.
+
+### Data Layer (`data/model/`, `data/remote/`, `data/local/`, `data/repository/`)
+- **Cloud Models (`CloudModels.kt`)**: Serializable/Firestore schema mappers enforcing `SensitiveDataRedactor` (`SanitizationPolicy.FUTURE_CLOUD_SYNC`) prior to writing `CloudAnalysisRecord` and `CloudIncidentReport`, stripping null optionals, avoiding redundant `@DocumentId` fields in write maps, and preserving server timestamps.
+- **`CloudUserRepository`**: Strictly scopes every read, real-time snapshot listener (`snapshots(MetadataChanges.INCLUDE)`), write, and delete under `users/{uid}` (`preferences/main`, `analyses`, `trustedContacts`, `safetyChecklists`, `consents`, `reports`, `notifications`). Exposes `CloudSyncStatusBanner` (`SYNCED`, `SYNCING`, `OFFLINE_MEMORY_ONLY`, `PERMISSION_DENIED`, `ERROR`).
+- **`ProfilePhotoManager`**: Decodes `content://` Photo Picker or camera bitmap streams in memory, crops square (`<= 512 px`), strips EXIF by re-encoding fresh JPEG bytes (`<= 512 KB`), uploads to `users/{uid}/profile/avatar.jpg`, holds rendered `ImageBitmap` strictly in volatile memory (`StateFlow`), and wipes immediately on logout/account switch.
+- **`DevicePreferencesRepository`**: Stores strictly non-user device defaults (`themeMode`, `language`) in `lr_device_only_preferences`.
+- **`LegacyRoomMigrationManager`**: Detects legacy `lr_safety_database.db` only if present on disk, lets the signed-in owner explicitly upload & wipe or delete without upload, and purges legacy SQLite + `lr_preferences` files cleanly.
 
 ### Domain Layer (`domain/model/`, `domain/analysis/`)
-- Pure models in `LrModels.kt`: `AnalysisType`, `AssessmentLevel`, `ProcessingMode`, `AnalysisResult`, `SignalItem`, `TrustedContact`, `AppInspectionSummary`, `IdentityExposureInput`, `SafetyPlaybook`, `AttackLabScenario`.
-- **UniversalAnalysisCoordinator**: Normalizes/detects category via `ContentTypeDetector`, validates that the input is non-empty, computes deterministic local analysis immediately, optionally stages a **reviewable redacted submission preview** when sensitive data is detected, and calls `GeminiSafetyEngine` only when all security gates pass (`!offlineStrictMode`, `!forceLocalOnly`, `aiAnalysisEnabled`, `isNetworkOnline()`, `AppCheckHelper.isExternalAiPermitted()`, and non-secret-only content).
-
-### Data & Security Layer (`data/local/`, `data/repository/`, `core/security/`)
-- **Room (`LrDatabase` v2 with `MIGRATION_1_2`)**: Stores `AnalysisRecordEntity` (with forward-compatible `syncStatus` and `updatedAt` columns plus encrypted `extractedArtifactsJson` and `technicalDetails`), `EncryptedTrustedContactEntity`, and `ChecklistStateEntity`.
-- **Phase 02 Sync Preparation (`CloudSyncPreparation.kt`)**: Pure preparation helpers (`toSanitizedCloudPayload()`) applying `SanitizationPolicy.FUTURE_CLOUD_SYNC` ahead of Phase 02 Firebase Auth & Firestore integration.
-- **DataStore (`UserPreferencesRepository`)**: Stores `onboardingCompleted`, `themeMode`, `language`, `aiAnalysisEnabled`, `offlineStrictMode`, and `maskContactsOnExport`.
-- **Encryption (`CryptoEngine`, `CryptoManager`)**: Fail-closed `AndroidKeyStore` AES-256-GCM implementation (`TestCryptoEngine` isolated in `app/src/test/`).
-- **App Check (`AppCheckHelper`)**: Installs `DebugAppCheckProviderFactory` in debug builds and `RecaptchaAppCheckProviderFactory` (`R.string.recaptcha_site_key`) in release builds, tracking initialization status so unverified release builds fail closed on cloud AI requests.
+- Deterministic analyzers (`ContentTypeDetector`, `MessageAnalyzer`, `UrlAnalyzer`, `CallAnalyzer`, `PaymentAnalyzer`, `EmailAnalyzer`, `QrAnalyzer`, `ApkAnalyzer`, `IdentityAnalyzer`, `OcrAndImageHelper`) plus `UniversalAnalysisCoordinator` and `GeminiSafetyEngine` (`gemini-4-hydrogen` / `gemini-3.5-flash-lite`).
 
 ---
 
-## 2. Offline & Degradation Guarantees
+## 2. Offline & Session Guarantees
 
-- All core screens and deterministic analyzers operate **100% offline**.
-- If network is absent, `offlineStrictMode = true`, or `AppCheckHelper.isExternalAiPermitted()` is `false`, `UniversalAnalysisCoordinator` returns the complete local deterministic report (`LOCAL_ONLY` or `LOCAL_FALLBACK_*`) without blocking on network timeouts.
-- `GeminiSafetyEngine` enforces per-model coroutine timeouts (`25s` primary `gemini-4-hydrogen`, `35s` fallback `gemini-3.5-flash-lite`), preserves `CancellationException`, validates JSON payloads safely, and preserves the deterministic severity floor.
+- **Strict Disk Isolation**: Because Firestore runs with `MemoryCacheSettings` and avatars remain strictly in RAM, authenticated user data is never cached to unencrypted device SQLite/disk caches across logout or user changes.
+- **On-Device Analyzers During Session**: Within an active signed-in session, deterministic analyzers, CameraX QR scanning, ML Kit OCR, and `ApkAnalyzer` run 100% locally without network dependencies. Cloud sync operations report explicit connectivity/permission banners (`OFFLINE_MEMORY_ONLY` / `PERMISSION_DENIED` / `ERROR`) rather than pretending to succeed offline indefinitely.
+- **Account Deletion**: `executeCompleteAccountDeletion()` invokes callable Cloud Function `deleteUserAccountData` first (`enforceAppCheck: true`, 5-minute `auth_time` check), falling back seamlessly to verified client-side Storage + recursive Firestore subcollection deletion + `FirebaseUser.delete()` + legacy cleanup + memory purge if Functions are not yet deployed.

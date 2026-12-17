@@ -114,6 +114,26 @@ class LrDatabaseAndRepositoryTest {
     }
 
     @Test
+    fun `never stores plaintext artifacts or technical details when keystore encryption fails`() = runTest {
+        val failingRepo = LrRepository(db, CryptoManager())
+        val resultWithArtifacts = MessageAnalyzer.analyze(
+            "Urgent verify KYC at https://fake-bank.example/login?user=alice",
+            isOffline = true
+        ).copy(
+            extractedArtifacts = listOf("https://fake-bank.example/login"),
+            technicalDetails = "Parsed host fake-bank.example"
+        )
+        val saveOutcome = failingRepo.saveAnalysisResult(resultWithArtifacts)
+        assertTrue(saveOutcome is com.example.data.repository.AnalysisSaveOutcome.SavedWithArtifactsOmitted)
+
+        val storedEntity = db.analysisRecordDao().getById(resultWithArtifacts.analysisId)!!
+        assertEquals("", storedEntity.extractedArtifactsJson)
+        assertEquals("", storedEntity.technicalDetails)
+        assertFalse(storedEntity.extractedArtifactsJson.contains("fake-bank.example"))
+        assertFalse(storedEntity.technicalDetails.contains("Parsed host"))
+    }
+
+    @Test
     fun `migrates legacy jvm v1 trusted contacts cleanly to AES GCM`() = runTest {
         val legacyName = "jvm:v1:" + Base64.encodeToString("Meera".toByteArray(), Base64.NO_WRAP)
         val legacyPhone = "jvm:v1:" + Base64.encodeToString("+91 9123456789".toByteArray(), Base64.NO_WRAP)

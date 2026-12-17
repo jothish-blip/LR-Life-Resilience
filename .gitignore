@@ -21,3 +21,6 @@ debug.keystore
 *service-account*.json
 *firebase-adminsdk*.json
 .android-preview/
+*-debug.log
+functions/node_modules/
+functions/lib/

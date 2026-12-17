@@ -24,15 +24,19 @@ import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Logout
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PeopleOutline
+import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.PrivacyTip
+import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -42,9 +46,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import com.example.core.common.LrNotificationHelper
 import com.example.core.common.ShareHelper
 import com.example.core.design.LrConfirmDialog
@@ -54,6 +62,10 @@ import com.example.core.design.LrTopBar
 import com.example.core.localization.AppLanguage
 import com.example.core.localization.LrStrings
 import com.example.data.local.UserPreferences
+import com.example.data.model.CloudSyncStatusBanner
+import com.example.data.model.CloudUserProfile
+import com.example.features.profile.CloudSyncStatusChip
+import com.example.features.profile.ProfileAvatarCircle
 import com.example.ui.theme.LocalLrColors
 import com.example.ui.theme.ThemeMode
 
@@ -62,16 +74,21 @@ fun SettingsScreen(
     strings: LrStrings,
     preferences: UserPreferences,
     trustedContactsCount: Int,
+    profile: CloudUserProfile? = null,
+    memoryAvatar: ImageBitmap? = null,
+    syncBanner: CloudSyncStatusBanner = CloudSyncStatusBanner.SYNCED,
+    onOpenProfile: () -> Unit = {},
+    onOpenAccountSecurity: () -> Unit = {},
+    onSignOut: () -> Unit = {},
+    onOpenDeleteAccount: () -> Unit = {},
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetLanguage: (AppLanguage) -> Unit,
     onSetLocalOnly: (Boolean) -> Unit,
     onSetAiAssisted: (Boolean) -> Unit,
-    onSetExternalReputation: (Boolean) -> Unit,
     onSetSaveHistory: (Boolean) -> Unit,
     onSetRedactSensitive: (Boolean) -> Unit,
     onSetRetentionDays: (Int) -> Unit,
     onClearHistory: () -> Unit,
-    onDeleteAllLocalData: () -> Unit,
     onSetNotificationsEnabled: (Boolean) -> Unit,
     onSetSafetyReminders: (Boolean) -> Unit,
     onSetAnalysisNotifications: (Boolean) -> Unit,
@@ -86,7 +103,7 @@ fun SettingsScreen(
     var showRetentionDialog by rememberSaveable { mutableStateOf(false) }
     var showAiConsentDialog by rememberSaveable { mutableStateOf(false) }
     var showClearHistoryDialog by rememberSaveable { mutableStateOf(false) }
-    var showDeleteAllDialog by rememberSaveable { mutableStateOf(false) }
+    var showSignOutDialog by rememberSaveable { mutableStateOf(false) }
     var aboutTopic by rememberSaveable { mutableStateOf<Pair<String, String>?>(null) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -187,7 +204,7 @@ fun SettingsScreen(
             title = { Text("Data retention", style = MaterialTheme.typography.titleLarge) },
             text = {
                 Column {
-                    listOf(7 to "7 days", 30 to "30 days", 90 to "90 days", 0 to "Keep until deleted").forEach { (days, label) ->
+                    listOf(7 to "7 days", 30 to "30 days", 90 to "90 days", 365 to "1 year (365 days)").forEach { (days, label) ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -238,8 +255,8 @@ fun SettingsScreen(
 
     if (showClearHistoryDialog) {
         LrConfirmDialog(
-            title = "Clear analysis history?",
-            message = "All saved analysis summaries will be permanently removed from this device.",
+            title = "Clear cloud analysis history?",
+            message = "All saved analysis summaries will be permanently removed from your cloud account.",
             confirmText = "Clear history",
             dismissText = "Cancel",
             onConfirm = {
@@ -250,17 +267,17 @@ fun SettingsScreen(
         )
     }
 
-    if (showDeleteAllDialog) {
+    if (showSignOutDialog) {
         LrConfirmDialog(
-            title = "Delete all locally stored data?",
-            message = "This deletes analysis history, trusted contacts, safety checklists, consent logs, and resets preferences.",
-            confirmText = "Delete everything",
+            title = "Sign out of LR?",
+            message = "Signing out clears in-memory session data and avatar previews on this device. Your cloud data stays safely protected under your account.",
+            confirmText = strings.logoutLabel,
             dismissText = "Cancel",
             onConfirm = {
-                showDeleteAllDialog = false
-                onDeleteAllLocalData()
+                showSignOutDialog = false
+                onSignOut()
             },
-            onDismiss = { showDeleteAllDialog = false }
+            onDismiss = { showSignOutDialog = false }
         )
     }
 
@@ -298,6 +315,64 @@ fun SettingsScreen(
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
             ) {
+                SectionLabel("Account & Sync")
+                if (profile != null) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = colors.secondaryBackground,
+                        border = BorderStroke(1.dp, colors.border),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 6.dp)
+                            .clickable(onClick = onOpenProfile)
+                            .testTag("settings_profile_card")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ProfileAvatarCircle(
+                                memoryAvatar = memoryAvatar,
+                                initials = profile.initials,
+                                sizeDp = 48
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = profile.fullName.ifBlank { "LR Account" },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = colors.primaryText
+                                )
+                                Text(
+                                    text = "${profile.profession} • ${profile.stateOrRegion}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.secondaryText
+                                )
+                            }
+                            CloudSyncStatusChip(syncBanner = syncBanner)
+                        }
+                    }
+                }
+                LrSettingsRow(
+                    icon = Icons.Outlined.PersonOutline,
+                    title = strings.profileTitle,
+                    subtitle = "Edit name, location, language, or profile photo",
+                    onClick = onOpenProfile
+                )
+                LrSettingsRow(
+                    icon = Icons.Outlined.Security,
+                    title = strings.accountSecurityTitle,
+                    subtitle = "Manage Google, Mobile OTP, Email & Password sign-in methods",
+                    onClick = onOpenAccountSecurity
+                )
+                LrSettingsRow(
+                    icon = Icons.Outlined.Logout,
+                    title = strings.logoutLabel,
+                    onClick = { showSignOutDialog = true },
+                    showDivider = false
+                )
+
+                HorizontalDivider(thickness = 1.dp, color = colors.border)
                 SectionLabel(strings.appearanceSection)
                 LrSettingsRow(
                     icon = Icons.Outlined.Palette,
@@ -343,15 +418,8 @@ fun SettingsScreen(
                     }
                 )
                 LrSettingsSwitchRow(
-                    title = "External reputation checks",
-                    subtitle = "Not available in this build (planned for a future phase); local checks remain active.",
-                    checked = false,
-                    enabled = false,
-                    onCheckedChange = {}
-                )
-                LrSettingsSwitchRow(
                     title = "Save analysis history",
-                    subtitle = "Stores sanitized summaries only; disables saving when turned off.",
+                    subtitle = "Stores sanitized summaries only under your UID; disables saving when turned off.",
                     checked = preferences.saveAnalysisHistory,
                     onCheckedChange = onSetSaveHistory
                 )
@@ -373,7 +441,7 @@ fun SettingsScreen(
                 )
                 LrSettingsRow(
                     title = "Data retention",
-                    valueText = if (preferences.dataRetentionDays == 0) "Until deleted" else "${preferences.dataRetentionDays} days",
+                    valueText = "${preferences.dataRetentionDays.coerceIn(1, 365)} days",
                     onClick = { showRetentionDialog = true }
                 )
                 LrSettingsRow(
@@ -382,13 +450,14 @@ fun SettingsScreen(
                     onClick = { showAiConsentDialog = true }
                 )
                 LrSettingsRow(
-                    title = "Clear analysis history",
+                    title = "Clear cloud analysis history",
                     onClick = { showClearHistoryDialog = true }
                 )
                 LrSettingsRow(
                     icon = Icons.Outlined.DeleteForever,
-                    title = "Delete all locally stored data",
-                    onClick = { showDeleteAllDialog = true },
+                    title = strings.deleteAccountLabel,
+                    subtitle = "Permanently wipe Firestore data, avatar, and authentication",
+                    onClick = onOpenDeleteAccount,
                     showDivider = false
                 )
 
@@ -459,14 +528,14 @@ fun SettingsScreen(
                     title = "Privacy policy & terms of use",
                     onClick = {
                         aboutTopic = "Privacy & Terms" to
-                            "LR follows data minimization and privacy-by-design. No accounts, no ads, no tracking SDKs, and no automatic contact uploads. External AI processing occurs only after your explicit consent, with sensitive data masked first."
+                            "LR follows data minimization and UID-isolated cloud storage. Every user account has its own private Firestore namespace enforced by server-side Security Rules. External AI processing occurs only after your explicit consent, with sensitive data masked first."
                     }
                 )
                 LrSettingsRow(
                     title = "Open-source licenses",
                     onClick = {
                         aboutTopic = "Open-source libraries" to
-                            "Built with Jetpack Compose, Material 3, AndroidX Room, DataStore, Navigation Compose, WorkManager, CameraX, ML Kit On-Device Vision, and Firebase AI Logic."
+                            "Built with Jetpack Compose, Material 3, Firebase Auth, Cloud Firestore, Cloud Storage, Firebase App Check, Firebase AI Logic, Credential Manager, DataStore, Navigation Compose, WorkManager, CameraX, and ML Kit."
                     }
                 )
                 LrSettingsRow(

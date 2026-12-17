@@ -25,9 +25,9 @@ enum class AppCheckProviderKind {
 }
 
 data class AppCheckStatus(
-    val isInitialized: Boolean = false,
+    val isProviderInstalled: Boolean = false,
     val providerKind: AppCheckProviderKind = AppCheckProviderKind.NONE,
-    val releaseAttestationReady: Boolean = false,
+    val tokenAttestationVerified: Boolean = false,
     val statusMessage: String = "App Check has not been initialized."
 )
 
@@ -38,14 +38,17 @@ object AppCheckHelper {
 
     fun getStatus(): AppCheckStatus = currentStatus
 
+    fun resetForTest() {
+        currentStatus = AppCheckStatus()
+    }
+
     fun isExternalAiPermitted(): Boolean {
         val status = currentStatus
         return if (BuildConfig.DEBUG) {
-            status.isInitialized
+            status.isProviderInstalled && status.providerKind == AppCheckProviderKind.DEBUG
         } else {
-            status.isInitialized &&
-                status.providerKind == AppCheckProviderKind.RECAPTCHA_ENTERPRISE &&
-                status.releaseAttestationReady
+            status.isProviderInstalled &&
+                status.providerKind == AppCheckProviderKind.RECAPTCHA_ENTERPRISE
         }
     }
 
@@ -76,10 +79,10 @@ object AppCheckHelper {
                     DebugAppCheckProviderFactory.getInstance()
                 )
                 currentStatus = AppCheckStatus(
-                    isInitialized = true,
+                    isProviderInstalled = true,
                     providerKind = AppCheckProviderKind.DEBUG,
-                    releaseAttestationReady = false,
-                    statusMessage = "Debug App Check provider active (debug build only)."
+                    tokenAttestationVerified = false,
+                    statusMessage = "Debug App Check provider installed (debug build only; token attestation not yet verified)."
                 )
             } else {
                 val siteKey = runCatching { context.getString(R.string.recaptcha_site_key) }
@@ -89,9 +92,9 @@ object AppCheckHelper {
 
                 if (siteKey.isBlank()) {
                     currentStatus = AppCheckStatus(
-                        isInitialized = false,
+                        isProviderInstalled = false,
                         providerKind = AppCheckProviderKind.NONE,
-                        releaseAttestationReady = false,
+                        tokenAttestationVerified = false,
                         statusMessage = "Release App Check unavailable: recaptcha_site_key is missing."
                     )
                     Log.e(TAG, "Release App Check blocked: recaptcha_site_key is missing.")
@@ -102,20 +105,58 @@ object AppCheckHelper {
                     RecaptchaAppCheckProviderFactory.getInstance(siteKey)
                 )
                 currentStatus = AppCheckStatus(
-                    isInitialized = true,
+                    isProviderInstalled = true,
                     providerKind = AppCheckProviderKind.RECAPTCHA_ENTERPRISE,
-                    releaseAttestationReady = true,
-                    statusMessage = "Release App Check active (reCAPTCHA Enterprise)."
+                    tokenAttestationVerified = false,
+                    statusMessage = "Release App Check provider installed (reCAPTCHA Enterprise); token attestation pending."
                 )
             }
         } catch (e: Exception) {
             currentStatus = AppCheckStatus(
-                isInitialized = false,
+                isProviderInstalled = false,
                 providerKind = AppCheckProviderKind.NONE,
-                releaseAttestationReady = false,
+                tokenAttestationVerified = false,
                 statusMessage = "App Check initialization failed; external AI requests blocked."
             )
             Log.e(TAG, "Failed to initialize Firebase App Check (${e.javaClass.simpleName}).")
+        }
+    }
+
+    fun probeTokenAttestation(forceRefresh: Boolean = false, onComplete: (AppCheckStatus) -> Unit = {}) {
+        val status = currentStatus
+        if (!status.isProviderInstalled) {
+            onComplete(status)
+            return
+        }
+        try {
+            FirebaseAppCheck.getInstance()
+                .getAppCheckToken(forceRefresh)
+                .addOnCompleteListener { task ->
+                    val updated = if (task.isSuccessful && !task.result?.token.isNullOrBlank()) {
+                        status.copy(
+                            tokenAttestationVerified = true,
+                            statusMessage = if (status.providerKind == AppCheckProviderKind.DEBUG) {
+                                "Debug App Check token verified."
+                            } else {
+                                "Release App Check token verified."
+                            }
+                        )
+                    } else {
+                        status.copy(
+                            tokenAttestationVerified = false,
+                            statusMessage = "App Check token attestation failed (${task.exception?.javaClass?.simpleName ?: "Unknown"})."
+                        )
+                    }
+                    currentStatus = updated
+                    onComplete(updated)
+                }
+        } catch (e: Exception) {
+            val updated = status.copy(
+                tokenAttestationVerified = false,
+                statusMessage = "App Check token probe unavailable (${e.javaClass.simpleName})."
+            )
+            currentStatus = updated
+            onComplete(updated)
         }
     }
 }

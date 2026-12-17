@@ -3,10 +3,16 @@ package com.example.core.navigation
 import kotlinx.serialization.Serializable
 
 @Serializable
-data object OnboardingRoute
+data object HomeRoute
 
 @Serializable
-data object HomeRoute
+data object ProfileRoute
+
+@Serializable
+data object AccountSecurityRoute
+
+@Serializable
+data object AccountDeletionRoute
 
 @Serializable
 data class AnalyzeRoute(

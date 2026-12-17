@@ -43,7 +43,9 @@ import com.example.ui.theme.LocalLrColors
 @Composable
 fun CybercrimeReportingScreen(
     initialSummary: String?,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    canSaveDraft: Boolean = false,
+    onSaveReportDraft: ((title: String, category: String, notes: String) -> Unit)? = null
 ) {
     val colors = LocalLrColors.current
     val context = LocalContext.current
@@ -51,6 +53,7 @@ fun CybercrimeReportingScreen(
     var incidentType by rememberSaveable { mutableStateOf("Financial / UPI Fraud") }
     var incidentDate by rememberSaveable { mutableStateOf("") }
     var incidentNotes by rememberSaveable(initialSummary) { mutableStateOf(initialSummary.orEmpty()) }
+    var draftSavedBanner by rememberSaveable { mutableStateOf<String?>(null) }
 
     Box(
         modifier = Modifier
@@ -224,6 +227,31 @@ fun CybercrimeReportingScreen(
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                if (canSaveDraft && onSaveReportDraft != null) {
+                    LrSecondaryButton(
+                        text = "Save sanitized draft to my cloud account",
+                        onClick = {
+                            onSaveReportDraft(
+                                "$incidentType${if (incidentDate.isNotBlank()) " ($incidentDate)" else ""}",
+                                incidentType,
+                                incidentNotes
+                            )
+                            draftSavedBanner = "Sanitized draft saved privately to your cloud account."
+                        },
+                        enabled = incidentNotes.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = "reporting_save_draft_button"
+                    )
+                }
+
+                if (!draftSavedBanner.isNullOrBlank()) {
+                    Text(
+                        text = draftSavedBanner!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.primaryText
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(16.dp))
             }

@@ -31,16 +31,16 @@ interface CloudSyncGateway {
 
 object DisabledCloudSyncGateway : CloudSyncGateway {
     override suspend fun pushSanitizedAnalysisRecord(userId: String, payload: SanitizedCloudRecordPayload): Result<Unit> =
-        Result.failure(UnsupportedOperationException("Cloud synchronization is scheduled for Phase 02."))
+        Result.failure(UnsupportedOperationException("Cloud synchronization is not enabled in local-only mode."))
 
     override suspend fun pullSanitizedAnalysisRecords(userId: String): Result<List<SanitizedCloudRecordPayload>> =
-        Result.success(emptyList())
+        Result.failure(UnsupportedOperationException("Cloud pull is unavailable when cloud synchronization is disabled."))
 
     override suspend fun pushTrustedContacts(userId: String, contacts: List<TrustedContact>): Result<Unit> =
-        Result.failure(UnsupportedOperationException("Cloud synchronization is scheduled for Phase 02."))
+        Result.failure(UnsupportedOperationException("Cloud synchronization is not enabled in local-only mode."))
 
     override suspend fun deleteAllRemoteUserData(userId: String): Result<Unit> =
-        Result.success(Unit)
+        Result.failure(UnsupportedOperationException("Remote cloud deletion is unavailable when cloud synchronization is disabled."))
 }
 
 fun AnalysisResult.toSanitizedCloudPayload(): SanitizedCloudRecordPayload {

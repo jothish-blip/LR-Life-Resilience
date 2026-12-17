@@ -54,27 +54,24 @@ import com.example.ui.theme.LocalLrColors
 fun TrustedContactsScreen(
     contacts: List<TrustedContact>,
     onSaveContact: (TrustedContact) -> Unit,
-    onDeleteContact: (Long) -> Unit,
+    onDeleteContact: (TrustedContact) -> Unit,
     onBack: () -> Unit,
     contactSaveError: String? = null,
-    legacyMigrationNotice: String? = null,
-    onDismissSaveError: () -> Unit = {},
-    onDismissMigrationNotice: () -> Unit = {},
-    onMigrateLegacyContacts: () -> Unit = {}
+    onDismissSaveError: () -> Unit = {}
 ) {
     val colors = LocalLrColors.current
     val context = LocalContext.current
 
     var showDialog by rememberSaveable { mutableStateOf(false) }
     var editingId by rememberSaveable { mutableStateOf(0L) }
+    var editingCloudDocId by rememberSaveable { mutableStateOf<String?>(null) }
     var nameInput by rememberSaveable { mutableStateOf("") }
     var phoneInput by rememberSaveable { mutableStateOf("") }
     var relationInput by rememberSaveable { mutableStateOf("Family") }
 
-    val hasLegacyContacts = contacts.any { it.isLegacyUnencrypted }
-
     fun openAdd() {
         editingId = 0L
+        editingCloudDocId = null
         nameInput = ""
         phoneInput = ""
         relationInput = "Family"
@@ -83,6 +80,7 @@ fun TrustedContactsScreen(
 
     fun openEdit(contact: TrustedContact) {
         editingId = contact.id
+        editingCloudDocId = contact.cloudDocId
         nameInput = if (contact.decryptionError != null) "" else contact.name
         phoneInput = contact.phoneOrHandle
         relationInput = contact.relationship
@@ -96,7 +94,7 @@ fun TrustedContactsScreen(
             titleContentColor = colors.primaryText,
             title = {
                 Text(
-                    if (editingId == 0L) "Add trusted person" else "Edit trusted person",
+                    if (editingId == 0L && editingCloudDocId == null) "Add trusted person" else "Edit trusted person",
                     style = MaterialTheme.typography.titleLarge
                 )
             },
@@ -112,7 +110,7 @@ fun TrustedContactsScreen(
                     LrTextInput(
                         value = phoneInput,
                         onValueChange = { phoneInput = it },
-                        label = "Phone or handle (hardware-encrypted locally)",
+                        label = "Phone or handle (synced privately to your account)",
                         placeholder = "+91 ...",
                         testTag = "trusted_contact_phone_input"
                     )
@@ -131,6 +129,7 @@ fun TrustedContactsScreen(
                             onSaveContact(
                                 TrustedContact(
                                     id = editingId,
+                                    cloudDocId = editingCloudDocId,
                                     name = nameInput,
                                     phoneOrHandle = phoneInput,
                                     relationship = relationInput,
@@ -199,7 +198,7 @@ fun TrustedContactsScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "LR never reads or uploads your phone address book. Trusted contacts are entered manually and protected using Android Keystore AES-256-GCM encryption.",
+                            text = "LR never reads or uploads your phone address book. Trusted contacts are entered manually and isolated strictly to your authenticated Firebase UID.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.secondaryText,
                             modifier = Modifier.padding(12.dp)
@@ -210,55 +209,11 @@ fun TrustedContactsScreen(
                 if (!contactSaveError.isNullOrBlank()) {
                     item {
                         LrErrorState(
-                            title = "Could not encrypt contact securely",
+                            title = "Could not save contact",
                             message = contactSaveError,
                             retryLabel = "Dismiss",
                             onRetry = onDismissSaveError
                         )
-                    }
-                }
-
-                if (!legacyMigrationNotice.isNullOrBlank()) {
-                    item {
-                        LrErrorState(
-                            title = "Encryption upgrade status",
-                            message = legacyMigrationNotice,
-                            retryLabel = "Dismiss",
-                            onRetry = onDismissMigrationNotice
-                        )
-                    }
-                }
-
-                if (hasLegacyContacts) {
-                    item {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = colors.secondaryBackground,
-                            border = BorderStroke(1.5.dp, colors.primaryText),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    text = "Legacy encoded contacts found",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = colors.primaryText
-                                )
-                                Text(
-                                    text = "One or more contacts were saved with a legacy format from an earlier build. Upgrade them to hardware-backed AES-256-GCM encryption or remove them.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.secondaryText
-                                )
-                                LrSecondaryButton(
-                                    text = "Upgrade encryption now",
-                                    onClick = onMigrateLegacyContacts,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    testTag = "trusted_contact_upgrade_legacy_button"
-                                )
-                            }
-                        }
                     }
                 }
 
@@ -273,7 +228,7 @@ fun TrustedContactsScreen(
                         )
                     }
                 } else {
-                    items(contacts, key = { it.id }) { contact ->
+                    items(contacts, key = { it.cloudDocId ?: it.id.toString() }) { contact ->
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = colors.primaryBackground,
@@ -293,20 +248,6 @@ fun TrustedContactsScreen(
                                             style = MaterialTheme.typography.bodySmall,
                                             color = colors.secondaryText
                                         )
-                                        if (contact.isLegacyUnencrypted) {
-                                            Text(
-                                                text = "Legacy format — tap Upgrade encryption above.",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = colors.mutedText
-                                            )
-                                        }
-                                        if (!contact.decryptionError.isNullOrBlank()) {
-                                            Text(
-                                                text = contact.decryptionError,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = colors.mutedText
-                                            )
-                                        }
                                     }
                                     IconButton(onClick = { openEdit(contact) }) {
                                         Icon(
@@ -315,7 +256,7 @@ fun TrustedContactsScreen(
                                             tint = colors.primaryText
                                         )
                                     }
-                                    IconButton(onClick = { onDeleteContact(contact.id) }) {
+                                    IconButton(onClick = { onDeleteContact(contact) }) {
                                         Icon(
                                             imageVector = Icons.Outlined.DeleteOutline,
                                             contentDescription = "Remove contact",
@@ -323,21 +264,19 @@ fun TrustedContactsScreen(
                                         )
                                     }
                                 }
-                                if (contact.decryptionError == null) {
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    LrSecondaryButton(
-                                        text = "Share emergency guidance",
-                                        icon = Icons.Outlined.Share,
-                                        onClick = {
-                                            ShareHelper.shareSanitizedText(
-                                                context,
-                                                "Safety check with ${contact.name}",
-                                                "Hi ${contact.name}, I received a suspicious call/message and am checking it via LR before taking action. Can we review it together?"
-                                            )
-                                        },
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
+                                Spacer(modifier = Modifier.height(8.dp))
+                                LrSecondaryButton(
+                                    text = "Share emergency guidance",
+                                    icon = Icons.Outlined.Share,
+                                    onClick = {
+                                        ShareHelper.shareSanitizedText(
+                                            context,
+                                            "Safety check with ${contact.name}",
+                                            "Hi ${contact.name}, I received a suspicious call/message and am checking it via LR before taking action. Can we review it together?"
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
                             }
                         }
                     }

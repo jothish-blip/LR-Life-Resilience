@@ -42,6 +42,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.core.design.LrEmptyState
@@ -51,9 +52,13 @@ import com.example.core.design.LrSectionHeader
 import com.example.core.design.LrToolListItem
 import com.example.core.design.LrWordmark
 import com.example.core.localization.LrStrings
+import com.example.data.model.CloudSyncStatusBanner
+import com.example.data.model.CloudUserProfile
 import com.example.domain.model.AnalysisResult
 import com.example.domain.model.AnalysisType
 import com.example.domain.model.AssessmentLevel
+import com.example.features.profile.CloudSyncStatusChip
+import com.example.features.profile.ProfileAvatarCircle
 import com.example.ui.theme.LocalLrColors
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -63,6 +68,10 @@ import java.util.Locale
 fun HomeScreen(
     strings: LrStrings,
     recentActivity: List<AnalysisResult>,
+    profile: CloudUserProfile? = null,
+    memoryAvatar: ImageBitmap? = null,
+    syncBanner: CloudSyncStatusBanner = CloudSyncStatusBanner.SYNCED,
+    onOpenProfile: () -> Unit = {},
     onCheckSomething: () -> Unit,
     onOpenTool: (AnalysisType) -> Unit,
     onOpenActivity: () -> Unit,
@@ -90,20 +99,39 @@ fun HomeScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 16.dp),
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    LrWordmark(subtitle = strings.appFullName)
-                    IconButton(
-                        onClick = onOpenSettings,
-                        modifier = Modifier.testTag("home_settings_shortcut")
+                    LrWordmark(subtitle = profile?.firstName?.takeIf { it.isNotBlank() }?.let { "Welcome, $it" } ?: strings.appFullName)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Settings,
-                            contentDescription = strings.settingsTitle,
-                            tint = colors.primaryText
-                        )
+                        if (profile != null) {
+                            CloudSyncStatusChip(syncBanner = syncBanner)
+                            Box(
+                                modifier = Modifier
+                                    .clickable(onClick = onOpenProfile)
+                                    .testTag("home_profile_shortcut")
+                            ) {
+                                ProfileAvatarCircle(
+                                    memoryAvatar = memoryAvatar,
+                                    initials = profile.initials,
+                                    sizeDp = 48
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = onOpenSettings,
+                            modifier = Modifier.testTag("home_settings_shortcut")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Settings,
+                                contentDescription = strings.settingsTitle,
+                                tint = colors.primaryText
+                            )
+                        }
                     }
                 }
                 HorizontalDivider(thickness = 1.dp, color = colors.border)

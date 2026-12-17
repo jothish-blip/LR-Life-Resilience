@@ -1,0 +1,109 @@
+package com.example.core.authentication
+
+import com.example.data.model.CloudUserProfile
+import com.google.firebase.auth.FirebaseUser
+
+data class AuthUserSummary(
+    val uid: String,
+    val email: String? = null,
+    val phoneNumber: String? = null,
+    val displayName: String? = null,
+    val emailVerified: Boolean = false,
+    val linkedProviderIds: List<String> = emptyList()
+)
+
+sealed interface AuthSessionState {
+    data object Initializing : AuthSessionState
+    data class Unauthenticated(val noticeMessage: String? = null) : AuthSessionState
+    data class Authenticating(val providerLabel: String) : AuthSessionState
+    data class AwaitingPhoneVerification(
+        val phoneE164: String,
+        val verificationId: String,
+        val resendAvailableAtEpochMs: Long
+    ) : AuthSessionState
+    data class AwaitingEmailVerification(
+        val user: AuthUserSummary,
+        val verificationEmailSent: Boolean = true
+    ) : AuthSessionState
+    data class AuthenticatedOnboardingIncomplete(
+        val user: AuthUserSummary,
+        val sessionGeneration: Long
+    ) : AuthSessionState
+    data class AuthenticatedOnboardingComplete(
+        val user: AuthUserSummary,
+        val profile: CloudUserProfile,
+        val sessionGeneration: Long
+    ) : AuthSessionState
+    data class SessionExpiredOrRevoked(val reason: String) : AuthSessionState
+    data class AccountDeletionInProgress(val stageMessage: String) : AuthSessionState
+}
+
+sealed interface AuthOperationOutcome {
+    data class Success(val user: AuthUserSummary) : AuthOperationOutcome
+    data object VerificationCodeSent : AuthOperationOutcome
+    data object VerificationEmailSent : AuthOperationOutcome
+    data object Cancelled : AuthOperationOutcome
+    data class RequiresRecentLogin(val message: String) : AuthOperationOutcome
+    data class Failure(
+        val userMessage: String,
+        val requiresConsoleActivation: Boolean = false
+    ) : AuthOperationOutcome
+}
+
+object AuthValidators {
+    private val EMAIL_REGEX = Regex("^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
+    private val E164_REGEX = Regex("^\\+[1-9]\\d{7,14}$")
+
+    fun normalizePhoneToE164(rawInput: String, defaultCountryCode: String = "+91"): String? {
+        val cleaned = rawInput.trim()
+            .replace(" ", "")
+            .replace("-", "")
+            .replace("(", "")
+            .replace(")", "")
+        if (cleaned.isBlank()) return null
+
+        val candidate = when {
+            cleaned.startsWith("+") -> cleaned
+            cleaned.startsWith("00") -> "+" + cleaned.drop(2)
+            cleaned.length == 10 && cleaned.all { it.isDigit() } -> "$defaultCountryCode$cleaned"
+            cleaned.length == 11 && cleaned.startsWith("0") && cleaned.drop(1).all { it.isDigit() } ->
+                "$defaultCountryCode${cleaned.drop(1)}"
+            else -> "+$cleaned"
+        }
+        return candidate.takeIf { E164_REGEX.matches(it) }
+    }
+
+    fun isValidEmail(email: String): Boolean = EMAIL_REGEX.matches(email.trim())
+
+    /**
+     * Enforces minimum strong-password policy: >= 8 chars, at least 1 uppercase, 1 lowercase, and 1 digit.
+     * Password inputs are never stored or logged.
+     */
+    fun validatePassword(password: String): String? {
+        if (password.length < 8) return "Password must be at least 8 characters long."
+        if (!password.any { it.isUpperCase() }) return "Include at least one uppercase letter."
+        if (!password.any { it.isLowerCase() }) return "Include at least one lowercase letter."
+        if (!password.any { it.isDigit() }) return "Include at least one number."
+        return null
+    }
+
+    fun remainingCooldownSeconds(resendAvailableAtEpochMs: Long, nowMs: Long = System.currentTimeMillis()): Int {
+        val diff = resendAvailableAtEpochMs - nowMs
+        return if (diff <= 0L) 0 else ((diff + 999L) / 1000L).toInt()
+    }
+}
+
+fun FirebaseUser.toAuthSummary(): AuthUserSummary {
+    val providers = providerData
+        .map { it.providerId }
+        .filter { it != "firebase" && it.isNotBlank() }
+        .distinct()
+    return AuthUserSummary(
+        uid = uid,
+        email = email,
+        phoneNumber = phoneNumber,
+        displayName = displayName,
+        emailVerified = isEmailVerified,
+        linkedProviderIds = providers
+    )
+}

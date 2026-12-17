@@ -1,43 +1,45 @@
 # Privacy & Data Handling — LR (Life & Resilience)
 
-LR is designed so sensitive personal information stays on the user's device by default and any optional cloud AI inspection passes through mandatory redaction and user review.
+LR protects user privacy by keeping **zero user-associated data persisted on the device** in normal cloud operation, isolating every cloud record strictly under the user's authenticated Firebase UID, applying mandatory multi-policy redaction before cloud storage or AI inspection, and returning full data-deletion control to the user.
 
 ---
 
-## 1. Local Storage Inventory
+## 1. Storage & Cache Inventory (LR-C02)
 
-| Data Category | Storage Mechanism | Encryption / Protection | Retention |
+| Data Category | Storage Location | Persistence / Protection | Retention & Erasure |
 |---|---|---|---|
-| **Analysis History** | Room (`analysis_records` table, DB v2) | Pre-persistence redaction via `SensitiveDataRedactor.sanitizeResultForPersistence` (`LOCAL_PERSISTENCE`); **AES-256-GCM** encryption at rest for `extractedArtifactsJson` and `technicalDetails` when Keystore is available (scrubbed safely otherwise) | Configurable retention auto-pruning, single-record delete, or full wipe |
-| **Trusted Contacts** | Room (`trusted_contacts` table) | Fail-closed **AES-256-GCM** via `AndroidKeyStore` (`CryptoManager`); no plaintext fallback in production | User-controlled (delete per contact, migrate legacy records, or wipe all) |
-| **Safety Checklists** | Room (`checklist_states` table) | App sandbox private storage (`allowBackup="false"`, excluded in backup rules) | User-controlled |
-| **App Preferences** | Jetpack DataStore (`lr_prefs`) | App sandbox private storage (`allowBackup="false"`, excluded in backup rules) | Persists across restarts until uninstall or local data wipe |
-| **Temporary Inspection Caches** | `cacheDir/apk_inspect`, `cacheDir/ocr_cache` | Scoped app cache (`content://`-validated inputs); auto-swept on new APK check and full wipe | Transient; deleted on reset or next run |
+| **Device Shell Appearance** (`themeMode`, `language`) | Jetpack DataStore (`lr_device_only_preferences`) | Non-user device UI shell preference only; zero PII, UID, or activity history | Cleared on app uninstall |
+| **User Profile & Onboarding Answers** | Firestore `users/{uid}` | Strict UID owner rules (`isOwner(uid)`); **MemoryCacheSettings only** (zero Firestore disk SQLite cache) | User-editable; erased completely on account deletion |
+| **Account Preferences** | Firestore `users/{uid}/preferences/main` | Synced across devices via UID-scoped security rules; RAM cache cleared on logout | Updated anytime; erased on account deletion |
+| **Sanitized Analysis History** | Firestore `users/{uid}/analyses/{id}` | Redacted via `SanitizationPolicy.FUTURE_CLOUD_SYNC` before write; RAM cache only on device | Honor configurable retention (`1..365` days), manual delete, or full account wipe |
+| **Trusted Contacts, Checklists, Consents, Reports, Notifications** | Firestore subcollections under `users/{uid}/...` | Strict UID isolation; incident reports redacted via `FUTURE_CLOUD_SYNC` before write | User-controlled; wiped completely on account deletion |
+| **Profile Avatar** | Cloud Storage `users/{uid}/profile/avatar.jpg` + RAM `StateFlow<ImageBitmap?>` | Cropped & EXIF-stripped JPEG (`<= 512 px`, `<= 512 KB`); **zero disk cache** | Removable anytime (`deleteAvatar`) and wiped on account deletion |
+| **Transient APK / OCR Scratch Files** | App `cacheDir` (`apk_inspect`, `ocr_tmp`, `share_tmp`, `ocr_cache`) | Scoped `content://` intake with ZIP/dimension caps; auto-purged on logout and reset | Ephemeral; deleted automatically |
+| **Pre-Cloud Legacy Room DB** (`lr_safety_database.db`, upgrades only) | Device SQLite (legacy installs only) | Never opened or auto-attached on login; gated behind explicit consent dialog (`LegacyMigrationDialog`) | Permanently deleted once uploaded or declined |
 
 ---
 
 ## 2. What Leaves the Device (and When)
 
-- **Default State (`aiAnalysisEnabled = false`)**: **Zero bytes** of user input leave the device.
-- **Opt-In State (`aiAnalysisEnabled = true`, `offlineStrictMode = false`, network online, and `AppCheckHelper.isExternalAiPermitted() == true`)**:
-  - `SensitiveDataRedactor.redactForPolicy(..., SanitizationPolicy.EXTERNAL_AI)` masks OTPs, PINs, passwords, CVVs, tokens, API keys, recovery codes, phone numbers, Aadhaar, PAN, UPI handles, card/account numbers, IFSC codes, emails, and sensitive URL query parameters **before** calling `Firebase.ai`.
-  - If sensitive tokens are detected, `AnalyzeScreen` displays a **reviewable masked submission dialog** so the user inspects the exact redacted payload before confirming **Send masked text** or switching to **Analyze locally only**.
-  - If redaction leaves only placeholders (`containsOnlyRedactedPlaceholders`), external AI submission is automatically skipped and handled locally.
-  - Redacted content is transmitted over HTTPS (`network_security_config.xml` disables cleartext) via Firebase AI Logic authenticated by Firebase App Check strictly to generate plain-language safety explanations.
-  - LR runs no custom analytics, ad SDKs, or behavioral trackers.
+- **Authentication**: Only required authentication credentials/tokens handled directly by Firebase Auth & Google Credential Manager. Passwords, SMS OTPs, UPI PINs, and card CVVs are **never** written to Firestore, Storage, preferences, or logs.
+- **Cloud Synchronization**: Active solely while signed in, writing strictly sanitized records to `users/{uid}/...` inside named Firestore database `ai-studio-android-lr-817b442a-fef0-47ef-acc1-e9dc0bd794ad` over HTTPS (`cleartextTrafficPermitted="false"`).
+- **Optional Gemini Cloud AI (`Firebase.ai`)**:
+  - Disabled by default (`aiAssistedAnalysis = false`, `externalAiConsentGranted = false`).
+  - Blocked in Local-Only mode (`localOnlyProcessing = true`), per-scan Local Only selection, offline state, or missing App Check attestation.
+  - Passes all text through `SensitiveDataRedactor` (`SanitizationPolicy.EXTERNAL_AI`) and displays a **reviewable masked submission preview** before dispatch whenever sensitive tokens are caught. Pure-placeholder inputs are blocked locally.
+- **Zero Analytics / Ad SDKs**: LR includes no advertising networks or third-party behavioral telemetry.
 
 ---
 
-## 3. Data Never Collected or Exported in Raw Form
+## 3. Data Never Collected or Stored
 
-- **Never Requested or Stored**: Bank passwords, UPI PINs, ATM PINs, card CVVs, background SMS logs, call logs, system contact lists, or GPS/Wi-Fi location.
-- **Mandatory Non-Disableable Secret Redaction**: Users can toggle whether contact details are masked during share/JSON export, while passwords, OTPs, PINs, CVVs, API keys, recovery codes, and session/auth tokens remain **always redacted** across `EXTERNAL_AI`, `LOCAL_PERSISTENCE`, `SHARING_AND_EXPORT`, `LOGGING_AND_DIAGNOSTICS`, and `FUTURE_CLOUD_SYNC`.
+- **Never Collected or Stored**: Bank passwords, UPI PINs, ATM PINs, card CVVs, OTP secrets, raw unredacted credentials, background SMS/call logs, system contact books, or GPS location.
+- **Mandatory Non-Disableable Secret Redaction**: Passwords, OTPs, PINs, CVVs, API keys, JWT/session tokens, and recovery codes remain unconditionally redacted across `EXTERNAL_AI`, `LOCAL_PERSISTENCE`, `SHARING_AND_EXPORT`, `LOGGING_AND_DIAGNOSTICS`, and `FUTURE_CLOUD_SYNC`.
 
 ---
 
-## 4. User Controls
+## 4. User Rights & Lifecycle Controls
 
-- **Consent at Onboarding & Settings**: Explicit toggles for Optional AI Assistance, Strict Offline Mode, and Export Contact Masking.
-- **Per-Scan Local Control & Masked Preview**: Users can switch any scan to Local Only or review masked PII prior to AI submission.
-- **Instant Full Purge (`deleteAllLocalData`)**: Deletes all Room history, trusted contacts, checklists, and cached inspection files in one action.
-- **Redacted History Export & Sharing**: JSON exports and system Share text run through `SanitizationPolicy.SHARING_AND_EXPORT` before handoff to the system Share sheet.
+- **Consent at Onboarding & Settings**: Mandatory Privacy Acknowledgement paired with independent opt-in switches for Gemini AI assistance and notification channels, logged under `users/{uid}/consents/`.
+- **Secure Sign-Out**: Cancels active Firestore listeners, clears `MemoryCacheSettings` memory, wipes in-memory avatar & transient temp folders, clears Credential Manager session state, and signs out of Firebase Auth.
+- **Permanent Account Deletion (`AccountDeletionScreen`)**: Requires typing `DELETE` and recent login reauthentication (< 5 min), deletes Storage avatars, recursively wipes all Firestore subcollections + root `users/{uid}` document, deletes the Firebase Auth account, and wipes any residual local files before signing out.
