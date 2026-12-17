@@ -1,0 +1,232 @@
+package com.example.features.reporting
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Call
+import androidx.compose.material.icons.outlined.OpenInBrowser
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import com.example.core.common.ShareHelper
+import com.example.core.design.LrPrimaryButton
+import com.example.core.design.LrSecondaryButton
+import com.example.core.design.LrTextInput
+import com.example.core.design.LrTopBar
+import com.example.core.security.SensitiveDataRedactor
+import com.example.ui.theme.LocalLrColors
+
+@Composable
+fun CybercrimeReportingScreen(
+    initialSummary: String?,
+    onBack: () -> Unit
+) {
+    val colors = LocalLrColors.current
+    val context = LocalContext.current
+
+    var incidentType by rememberSaveable { mutableStateOf("Financial / UPI Fraud") }
+    var incidentDate by rememberSaveable { mutableStateOf("") }
+    var incidentNotes by rememberSaveable(initialSummary) { mutableStateOf(initialSummary.orEmpty()) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.primaryBackground),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 640.dp)
+        ) {
+            LrTopBar(title = "Cybercrime reporting & recovery", onBack = onBack)
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = colors.secondaryBackground,
+                    border = BorderStroke(1.5.dp, colors.primaryText),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Text(
+                            text = "Time matters in financial fraud",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.primaryText
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Call 1930 immediately for financial cyber fraud in India, and inform your bank to freeze unauthorized transfers.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.secondaryText
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        LrPrimaryButton(
+                            text = "Dial 1930 Helpline",
+                            icon = Icons.Outlined.Call,
+                            onClick = { ShareHelper.dialHelpline(context, "1930") },
+                            modifier = Modifier.fillMaxWidth(),
+                            testTag = "reporting_dial_1930_button"
+                        )
+                    }
+                }
+
+                Text(
+                    text = "Official India reporting portals",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.primaryText
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = colors.primaryBackground,
+                    border = BorderStroke(1.dp, colors.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "National Cyber Crime Reporting Portal (cybercrime.gov.in)",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.primaryText
+                        )
+                        Text(
+                            text = "Official Government of India portal to report cyber fraud, social media impersonation, and online crime.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.secondaryText
+                        )
+                        LrSecondaryButton(
+                            text = "Open cybercrime.gov.in",
+                            icon = Icons.Outlined.OpenInBrowser,
+                            onClick = { ShareHelper.openOfficialUrl(context, "https://cybercrime.gov.in") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = colors.primaryBackground,
+                    border = BorderStroke(1.dp, colors.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "Sanchar Saathi & Chakshu (sancharsaathi.gov.in)",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.primaryText
+                        )
+                        Text(
+                            text = "Report suspected fraud calls, SMS, and check mobile connections issued in your name.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.secondaryText
+                        )
+                        LrSecondaryButton(
+                            text = "Open sancharsaathi.gov.in",
+                            icon = Icons.Outlined.OpenInBrowser,
+                            onClick = { ShareHelper.openOfficialUrl(context, "https://sancharsaathi.gov.in") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+
+                HorizontalDivider(thickness = 1.dp, color = colors.border)
+
+                Text(
+                    text = "What evidence to preserve",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.primaryText
+                )
+                listOf(
+                    "• Transaction reference / UTR number, bank statement entry, and exact timestamp.",
+                    "• Screenshots of suspicious messages, UPI IDs, and caller numbers.",
+                    "• Full website link or APK filename (do not forward live malware)."
+                ).forEach { tip ->
+                    Text(tip, style = MaterialTheme.typography.bodySmall, color = colors.secondaryText)
+                }
+
+                HorizontalDivider(thickness = 1.dp, color = colors.border)
+
+                Text(
+                    text = "Prepare sanitized incident summary",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.primaryText
+                )
+                Text(
+                    text = "LR does not file reports on your behalf or upload evidence automatically. Prepare a summary with sensitive PINs/OTPs masked.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.mutedText
+                )
+
+                LrTextInput(
+                    value = incidentType,
+                    onValueChange = { incidentType = it },
+                    label = "Incident category",
+                    singleLine = true
+                )
+                LrTextInput(
+                    value = incidentDate,
+                    onValueChange = { incidentDate = it },
+                    label = "Date & approximate time",
+                    placeholder = "e.g., 17 Dec, 2:15 PM",
+                    singleLine = true
+                )
+                LrTextInput(
+                    value = incidentNotes,
+                    onValueChange = { incidentNotes = it },
+                    label = "Incident notes / transaction reference",
+                    singleLine = false,
+                    minLines = 3
+                )
+
+                LrPrimaryButton(
+                    text = "Share sanitized incident summary",
+                    icon = Icons.Outlined.Share,
+                    onClick = {
+                        val safeNotes = SensitiveDataRedactor.redact(incidentNotes, maskContactIdentifiers = false).sanitizedText
+                        val summary = buildString {
+                            appendLine("Cyber Incident Summary (Prepared via LR)")
+                            appendLine("Category: $incidentType")
+                            if (incidentDate.isNotBlank()) appendLine("Date/Time: $incidentDate")
+                            appendLine("Details:")
+                            appendLine(safeNotes)
+                        }
+                        ShareHelper.shareSanitizedText(context, "Cyber Incident Summary", summary)
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+        }
+    }
+}

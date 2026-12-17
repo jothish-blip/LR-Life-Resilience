@@ -1,0 +1,182 @@
+package com.example.core.common
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Uri
+import android.provider.Settings
+import android.speech.tts.TextToSpeech
+import com.example.core.localization.AppLanguage
+import com.example.domain.model.AnalysisResult
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+object ConnectivityHelper {
+    fun isOnline(context: Context): Boolean {
+        return try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return false
+            val network = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        } catch (_: Exception) {
+            false
+        }
+    }
+}
+
+object ShareHelper {
+    /**
+     * User-initiated clipboard read ONLY. Never called automatically in the background.
+     */
+    fun readClipboardOnUserAction(context: Context): String? {
+        return try {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            val clip = clipboard?.primaryClip
+            if (clip != null && clip.itemCount > 0) {
+                clip.getItemAt(0).coerceToText(context)?.toString()
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun copyToClipboard(context: Context, label: String, text: String) {
+        try {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            clipboard?.setPrimaryClip(ClipData.newPlainText(label, text))
+        } catch (_: Exception) {
+            // Safe no-op if clipboard service restricted
+        }
+    }
+
+    fun shareSanitizedText(context: Context, title: String, content: String) {
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, title)
+            putExtra(Intent.EXTRA_TEXT, content)
+        }
+        val chooser = Intent.createChooser(intent, title).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(chooser)
+    }
+
+    fun formatSanitizedResultForShare(result: AnalysisResult): String {
+        val dateStr = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.ENGLISH)
+            .format(Date(result.analysisTimestamp))
+        return buildString {
+            appendLine("LR — Life & Resilience Safety Summary")
+            appendLine("Date: $dateStr")
+            appendLine("Type: ${result.contentType.name.replace('_', ' ')}")
+            appendLine("Assessment: ${result.assessment.name.replace('_', ' ')}")
+            if (result.threatCategories.isNotEmpty()) {
+                appendLine("Potential Threat: ${result.threatCategories.joinToString(", ")}")
+            }
+            appendLine()
+            appendLine("Summary: ${result.summary}")
+            if (result.observedIndicators.isNotEmpty()) {
+                appendLine()
+                appendLine("Observed Indicators:")
+                result.observedIndicators.forEach { appendLine("- $it") }
+            }
+            if (result.recommendedActions.isNotEmpty()) {
+                appendLine()
+                appendLine("Recommended Actions:")
+                result.recommendedActions.forEachIndexed { idx, action ->
+                    appendLine("${idx + 1}. $action")
+                }
+            }
+            appendLine()
+            appendLine("Note: Sensitive personal identifiers are masked. Check before you trust.")
+        }
+    }
+
+    fun openOfficialUrl(context: Context, url: String) {
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        } catch (_: Exception) {
+            // No browser installed
+        }
+    }
+
+    fun dialHelpline(context: Context, number: String) {
+        try {
+            val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$number")).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        } catch (_: Exception) {
+            // Dialer unavailable
+        }
+    }
+
+    fun openAppSettings(context: Context) {
+        try {
+            val intent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", context.packageName, null)
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        } catch (_: Exception) {
+            // Settings unavailable
+        }
+    }
+}
+
+class LrTtsHelper(context: Context) {
+    private var tts: TextToSpeech? = null
+    private var ready = false
+
+    init {
+        try {
+            tts = TextToSpeech(context.applicationContext) { status ->
+                ready = (status == TextToSpeech.SUCCESS)
+            }
+        } catch (_: Exception) {
+            ready = false
+        }
+    }
+
+    fun speak(text: String, language: AppLanguage) {
+        val engine = tts ?: return
+        if (!ready) return
+        val locale = when (language) {
+            AppLanguage.ENGLISH -> Locale("en", "IN")
+            AppLanguage.HINDI -> Locale("hi", "IN")
+            AppLanguage.TELUGU -> Locale("te", "IN")
+        }
+        try {
+            engine.language = locale
+            engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "lr_guidance")
+        } catch (_: Exception) {
+            // Ignore TTS failure
+        }
+    }
+
+    fun stop() {
+        try {
+            tts?.stop()
+        } catch (_: Exception) {
+        }
+    }
+
+    fun shutdown() {
+        try {
+            tts?.stop()
+            tts?.shutdown()
+        } catch (_: Exception) {
+        }
+    }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "LR",
+  "description": "Life & Resilience — Monochromatic Digital Safety Companion",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
