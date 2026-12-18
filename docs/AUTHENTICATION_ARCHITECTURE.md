@@ -12,9 +12,9 @@ LR uses **Firebase Authentication** paired with **Jetpack Credential Manager** (
    - Provisioned in `app/google-services.json` with verified debug keystore SHA-1 (`6E:F8:32:DD:99:80:DA:CA:37:07:BC:D0:B4:09:1F:14:FF:47:6A:30`).
 2. **Email & Password (Active Client Flow)**:
    - Supports account creation (CTA `"Create Account"`, with **Confirm Password** validation via `AuthValidators.validatePasswordConfirmation`), sign-in, password reset (`sendPasswordResetEmail`), and **Account Recovery** assistance screen (`ACCOUNT_RECOVERY`).
-   - **Genuine Verification & Temporary Dev/Testing Policy (`AuthVerificationPolicy`)**:
-     - `AuthRepository` sends real verification emails via `user.sendEmailVerification()` without silently swallowing failures, and surfaces explicit `verificationEmailSent` / `verificationDispatchNotice` feedback alongside non-blocking verification status banners (`Resend verification`, `Check status`) in `ProfileScreen` and `AccountSecurityScreen`.
-     - Genuine Firebase `user.emailVerified` status is **never forged** client-side. Under the temporary development/testing toggle (`AuthVerificationPolicy.REQUIRE_EMAIL_VERIFICATION_FOR_ACCESS = false` paired with `isOwner(uid)` in `/firestore.rules`), unverified Email & Password users can complete onboarding and test features directly while maintaining strict per-UID isolation and schema validation. Setting `REQUIRE_EMAIL_VERIFICATION_FOR_ACCESS = true` and restoring `isOwnerVerified(uid)` in `/firestore.rules` immediately re-enforces verified-email blocking (`AwaitingEmailVerification`) for production.
+   - **Deferred Email Verification Policy (`AuthVerificationPolicy`)**:
+     - Email verification is intentionally deferred under `AuthVerificationPolicy.REQUIRE_EMAIL_VERIFICATION_FOR_ACCESS = false` (paired with `isOwner(uid)` in `/firestore.rules`) so registration, login, and provider linking never automatically dispatch verification emails and Profile/Security screens avoid verification-pending banners.
+     - Genuine Firebase `user.emailVerified` status is **never forged** client-side. Setting `REQUIRE_EMAIL_VERIFICATION_FOR_ACCESS = true` and restoring `isOwnerVerified(uid)` in `/firestore.rules` immediately re-enforces verified-email blocking (`AwaitingEmailVerification`) for production.
    - `AuthValidators.validatePassword()` enforces >= 8 characters with uppercase, lowercase, and numeric complexity. Passwords and confirmations are stored strictly in volatile `remember` state and never persisted or logged.
 3. **Phone Number SMS OTP (Debug-Emulator Only)**:
    - Uses `PhoneAuthProvider.verifyPhoneNumber(...)` and `PhoneAuthOptions` with `AuthValidators.normalizePhoneToE164()` (`+91` default) and resend cooldown tracking.
@@ -37,7 +37,7 @@ LR uses **Firebase Authentication** paired with **Jetpack Credential Manager** (
 - `AuthenticatedOnboardingComplete` — Verified user with completed Firestore profile; unlocks the full LR shell inside `key(uid)`.
 - `AccountDisabled` — Terminal notice surfaced if Firebase reports a disabled user account (`ERROR_USER_DISABLED`) after cleanup.
 - `AuthUnavailable` — Temporary service/configuration fallback when Firebase Auth cannot initialize or complete requests.
-- `SessionExpiredOrRevoked` / `AccountDeletionInProgress` — Explicit transition states during revoked-session teardown or permanent deletion wipes.
+- `SessionExpiredOrRevoked` / `AccountDeletionInProgress` / `AccountDeletionTombstoned` — Explicit lifecycle states enforcing locked failure recovery (Step 2/3 deletion failures transition to `AccountDeletionTombstoned` rather than restoring normal authenticated access) and UID-verified `AuthDeletionOutcome` cleanup.
 
 ---
 

@@ -386,12 +386,7 @@ class AuthRepository(private val appContext: Context) {
         return try {
             val res = auth.createUserWithEmailAndPassword(email.trim(), password).awaitResult()
             val fbUser = res.user ?: return AuthOperationOutcome.Failure("Account creation incomplete.")
-            val (emailSent, dispatchNotice) = dispatchVerificationEmailSafe(fbUser)
-            AuthOperationOutcome.Success(
-                user = fbUser.toAuthSummary(),
-                verificationEmailSent = emailSent,
-                verificationDispatchNotice = dispatchNotice
-            )
+            AuthOperationOutcome.Success(user = fbUser.toAuthSummary())
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -408,32 +403,11 @@ class AuthRepository(private val appContext: Context) {
             val cred = EmailAuthProvider.getCredential(email.trim(), password)
             val res = user.linkWithCredential(cred).awaitResult()
             val linkedUser = res.user ?: return AuthOperationOutcome.Failure("Linking incomplete.")
-            val (emailSent, dispatchNotice) = dispatchVerificationEmailSafe(linkedUser)
-            AuthOperationOutcome.Success(
-                user = linkedUser.toAuthSummary(),
-                verificationEmailSent = emailSent,
-                verificationDispatchNotice = dispatchNotice
-            )
+            AuthOperationOutcome.Success(user = linkedUser.toAuthSummary())
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             mapException(e)
-        }
-    }
-
-    private suspend fun dispatchVerificationEmailSafe(user: FirebaseUser): Pair<Boolean, String> {
-        return try {
-            user.sendEmailVerification().awaitResult()
-            true to "Verification email sent to ${user.email ?: "your inbox"}."
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            val safeReason = FirebaseProvider.toUserSafeErrorMessage(
-                e,
-                "Verification email could not be sent right now."
-            )
-            Log.w(TAG, "Verification email dispatch warning (${e.javaClass.simpleName}).")
-            false to "Account active (email unverified). Verification email could not be sent yet: $safeReason"
         }
     }
 
@@ -547,11 +521,17 @@ class AuthRepository(private val appContext: Context) {
     }
 
     /**
-     * Checks whether the signed-in user authenticated recently (default <= 5 minutes) before
-     * permitting irreversible mutations such as permanent account deletion (LR-SEC-002).
+     * Checks whether the signed-in user authenticated recently (default <= 5 minutes) and matches
+     * the expected UID before permitting irreversible mutations such as permanent account deletion.
      */
-    suspend fun hasRecentAuthentication(maxAgeSeconds: Long = 300L): Result<Boolean> {
+    suspend fun hasRecentAuthentication(
+        expectedUid: String? = null,
+        maxAgeSeconds: Long = 300L
+    ): Result<Boolean> {
         val user = auth.currentUser ?: return Result.failure(IllegalStateException("Not authenticated."))
+        if (!expectedUid.isNullOrBlank() && user.uid != expectedUid) {
+            return Result.failure(SecurityException("Signed-in user does not match expected account."))
+        }
         return try {
             val tokenRes = user.getIdToken(false).awaitResult()
             val rawAuthTs = tokenRes.authTimestamp
@@ -612,15 +592,40 @@ class AuthRepository(private val appContext: Context) {
         }
     }
 
-    suspend fun deleteCurrentAuthUser(): Result<Unit> {
-        val user = auth.currentUser ?: return Result.success(Unit)
+    suspend fun deleteCurrentAuthUser(expectedUid: String): AuthDeletionOutcome {
+        if (expectedUid.isBlank()) {
+            return AuthDeletionOutcome.SessionMissing("Account identifier is missing.")
+        }
+        val user = auth.currentUser ?: return AuthDeletionOutcome.SessionMissing(
+            "Authentication session is unavailable. Sign in again to finalize account deletion."
+        )
+        if (user.uid != expectedUid) {
+            return AuthDeletionOutcome.SessionMismatch(
+                "Signed-in account changed during deletion. Operation aborted to protect the active account."
+            )
+        }
         return try {
             user.delete().awaitResult()
-            Result.success(Unit)
+            AuthDeletionOutcome.Deleted
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Result.failure(e)
+            val isRecentLogin = e is FirebaseAuthRecentLoginRequiredException ||
+                (e as? FirebaseAuthException)?.errorCode == "ERROR_REQUIRES_RECENT_LOGIN" ||
+                (e.message?.contains("REQUIRES_RECENT_LOGIN", ignoreCase = true) == true)
+            if (isRecentLogin) {
+                AuthDeletionOutcome.RequiresRecentLogin(
+                    "For your security, sign in again before deleting authentication credentials."
+                )
+            } else {
+                AuthDeletionOutcome.Failed(
+                    error = e,
+                    message = FirebaseProvider.toUserSafeErrorMessage(
+                        e,
+                        "Unable to complete authentication deletion right now."
+                    )
+                )
+            }
         }
     }
 

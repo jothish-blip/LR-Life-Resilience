@@ -22,11 +22,11 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,7 +60,7 @@ fun CybercrimeReportingScreen(
     val context = LocalContext.current
 
     var editingReportId by remember { mutableStateOf<String?>(null) }
-    var incidentType by rememberSaveable { mutableStateOf("Financial / UPI Fraud") }
+    var incidentType by remember { mutableStateOf("Financial / UPI Fraud") }
     var incidentDate by remember { mutableStateOf("") }
     var incidentNotes by remember(initialSummary) { mutableStateOf(initialSummary.orEmpty()) }
     var draftSavedBanner by remember { mutableStateOf<String?>(null) }
@@ -82,6 +82,7 @@ fun CybercrimeReportingScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .imePadding()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)

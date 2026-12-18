@@ -159,7 +159,8 @@ class ResilientAiOrchestrator(
     private val maxRetriesPerProvider: Int = 1,
     private val initialBackoffMs: Long = 150L,
     private val circuitOpenDurationMs: Long = 20_000L,
-    private val nowMsProvider: () -> Long = { System.currentTimeMillis() }
+    private val nowMsProvider: () -> Long = { System.currentTimeMillis() },
+    private val canDispatchExternalAi: () -> Boolean = { true }
 ) {
     private val inFlightRequests = ConcurrentHashMap<String, InFlightEntry>()
     private val rateWindowTimestamps = ArrayDeque<Long>()
@@ -257,6 +258,12 @@ class ResilientAiOrchestrator(
     }
 
     private suspend fun executeWithRateLimitAndFailover(request: AiProviderRequest): AIProviderOutcome {
+        if (!canDispatchExternalAi()) {
+            return AIProviderOutcome.NonTransientFailure(
+                reason = "External AI consent was revoked or account session changed. Showing local assessment.",
+                providerId = "consent_guard"
+            )
+        }
         if (!tryAcquireRateSlot()) {
             return AIProviderOutcome.NonTransientFailure(
                 reason = "Too many contextual analysis requests in a short window. Showing local assessment.",
@@ -279,9 +286,21 @@ class ResilientAiOrchestrator(
         )
 
         for (provider in candidates) {
+            if (!canDispatchExternalAi()) {
+                return AIProviderOutcome.NonTransientFailure(
+                    reason = "External AI consent was revoked or account session changed before failover.",
+                    providerId = "consent_guard"
+                )
+            }
             var attempt = 0
             var backoff = initialBackoffMs
             while (true) {
+                if (!canDispatchExternalAi()) {
+                    return AIProviderOutcome.NonTransientFailure(
+                        reason = "External AI consent was revoked or account session changed before dispatch.",
+                        providerId = "consent_guard"
+                    )
+                }
                 val started = nowMsProvider()
                 val outcome = try {
                     provider.analyze(request)

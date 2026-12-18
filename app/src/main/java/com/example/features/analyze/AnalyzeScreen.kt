@@ -97,10 +97,8 @@ fun AnalyzeScreen(
     initialType: AnalysisType?,
     initialText: String?,
     draftsByType: Map<AnalysisType, AnalysisDraft> = emptyMap(),
-    draftStorageNotice: String? = null,
     onSaveDraft: (AnalysisType, String, String, String, String) -> Unit = { _, _, _, _, _ -> },
     onDiscardDraft: (AnalysisType) -> Unit = {},
-    onDismissDraftNotice: () -> Unit = {},
     onSelectImageForOcr: (Uri) -> Unit,
     onClearOcr: () -> Unit,
     onOpenQrScanner: () -> Unit,
@@ -114,7 +112,7 @@ fun AnalyzeScreen(
     val context = LocalContext.current
     val isOffline = !ConnectivityHelper.isOnline(context)
 
-    var selectedTypeName by rememberSaveable(initialType) {
+    var selectedTypeName by remember(initialType) {
         mutableStateOf(initialType?.name ?: "AUTO")
     }
     var primaryInput by remember(initialText) {
@@ -123,7 +121,7 @@ fun AnalyzeScreen(
     var secondaryInput by remember { mutableStateOf("") }
     var headersInput by remember { mutableStateOf("") }
     var reviewedOcrText by remember { mutableStateOf("") }
-    var handledDraftSignature by rememberSaveable { mutableStateOf<String?>(null) }
+    var handledDraftSignature by remember { mutableStateOf<String?>(null) }
     var validationError by remember { mutableStateOf<String?>(null) }
     var showAiConsentDialog by rememberSaveable { mutableStateOf(false) }
     var showSensitiveWarningDialog by rememberSaveable { mutableStateOf(false) }
@@ -383,36 +381,6 @@ fun AnalyzeScreen(
                     LrOfflineBanner(text = strings.offlineNotice)
                 }
 
-                if (!draftStorageNotice.isNullOrBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = colors.secondaryBackground,
-                        border = BorderStroke(1.dp, colors.potentialRiskBorder),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("draft_storage_notice_banner")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = draftStorageNotice,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.primaryText,
-                                modifier = Modifier.weight(1f)
-                            )
-                            TextButton(
-                                onClick = onDismissDraftNotice,
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                            ) {
-                                Text("OK", color = colors.primaryText)
-                            }
-                        }
-                    }
-                }
-
                 if (showDraftBanner && candidateDraft != null) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
@@ -427,7 +395,7 @@ fun AnalyzeScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = "Saved encrypted draft (${activeDraftType.name.replace('_', ' ')})",
+                                text = "Session draft (${activeDraftType.name.replace('_', ' ')} · memory only)",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = colors.primaryText
                             )

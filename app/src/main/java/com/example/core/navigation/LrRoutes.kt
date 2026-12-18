@@ -16,8 +16,7 @@ data object AccountDeletionRoute
 
 @Serializable
 data class AnalyzeRoute(
-    val initialType: String? = null,
-    val initialText: String? = null
+    val initialType: String? = null
 )
 
 @Serializable
@@ -46,9 +45,7 @@ data object ApkInspectorRoute
 data object IdentitySafetyRoute
 
 @Serializable
-data class CybercrimeReportRoute(
-    val relatedSummary: String? = null
-)
+data object CybercrimeReportRoute
 
 @Serializable
 data object TrustedContactsRoute

@@ -130,7 +130,7 @@ fun AnalysisResultScreen(
     val ttsHelper = remember { LrTtsHelper(context) }
 
     var showFeedbackDialog by rememberSaveable { mutableStateOf(false) }
-    var feedbackReason by rememberSaveable { mutableStateOf("") }
+    var feedbackReason by remember(result.analysisId) { mutableStateOf("") }
     var isSubmittingFeedback by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {

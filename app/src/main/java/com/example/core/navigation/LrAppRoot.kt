@@ -50,6 +50,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import com.example.core.authentication.AuthSessionState
@@ -60,6 +62,7 @@ import com.example.core.design.LrLoadingState
 import com.example.core.design.LrNavDestination
 import com.example.core.design.LrNotificationsSheet
 import com.example.core.design.LrSecondaryButton
+import com.example.core.design.LrTopBar
 import com.example.core.localization.LocalizedStrings
 import com.example.data.model.CloudOperationState
 import com.example.domain.model.AnalysisType
@@ -73,6 +76,7 @@ import com.example.features.applications.ApkInspectorScreen
 import com.example.features.authentication.AuthFlowRoot
 import com.example.features.common.AnalysisUiState
 import com.example.features.common.LrMainViewModel
+import com.example.features.common.SelectedAnalysisUiState
 import com.example.features.home.HomeScreen
 import com.example.features.identity.IdentitySafetyScreen
 import com.example.features.onboarding.PersonalizedOnboardingScreen
@@ -95,6 +99,7 @@ fun LrAppRoot(
     onClearSharedIntent: () -> Unit,
     notificationDestinationFromIntent: String? = null,
     notificationAnalysisIdFromIntent: String? = null,
+    notificationUidFromIntent: String? = null,
     onClearNotificationIntent: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -112,7 +117,7 @@ fun LrAppRoot(
     val trustedContacts by viewModel.trustedContacts.collectAsStateWithLifecycle()
     val checklistStates by viewModel.checklistStates.collectAsStateWithLifecycle()
     val analysisState by viewModel.analysisState.collectAsStateWithLifecycle()
-    val selectedResult by viewModel.selectedResult.collectAsStateWithLifecycle()
+    val selectedResultState by viewModel.selectedResultState.collectAsStateWithLifecycle()
     val ocrState by viewModel.ocrState.collectAsStateWithLifecycle()
     val qrOcrState by viewModel.qrOcrState.collectAsStateWithLifecycle()
     val isOcrLoading by viewModel.isOcrLoading.collectAsStateWithLifecycle()
@@ -132,7 +137,6 @@ fun LrAppRoot(
     val legacySummary by viewModel.legacySummary.collectAsStateWithLifecycle()
     val legacyMigrationResult by viewModel.legacyMigrationResult.collectAsStateWithLifecycle()
     val draftsByType by viewModel.draftsByType.collectAsStateWithLifecycle()
-    val draftStorageNotice by viewModel.draftStorageNotice.collectAsStateWithLifecycle()
 
     val activeTheme = if (sessionState is AuthSessionState.AuthenticatedOnboardingComplete) {
         prefs.themeMode
@@ -322,10 +326,11 @@ fun LrAppRoot(
                     val backStackEntry by navController.currentBackStackEntryAsState()
                     val currentDestination = backStackEntry?.destination
 
-                    // Handle incoming Android Share-Sheet intents inside authenticated shell only
+                    // Handle incoming Android Share-Sheet intents inside authenticated shell only via volatile VM handoff
                     LaunchedEffect(sharedTextFromIntent, sharedImageUriFromIntent) {
                         if (!sharedTextFromIntent.isNullOrBlank()) {
-                            navController.navigate(AnalyzeRoute(initialText = sharedTextFromIntent)) {
+                            viewModel.setPendingAnalyzePrefillText(sharedTextFromIntent)
+                            navController.navigate(AnalyzeRoute()) {
                                 popUpTo<HomeRoute> {
                                     inclusive = false
                                     saveState = false
@@ -350,9 +355,20 @@ fun LrAppRoot(
                         navigateTopLevelDestination(navController, id)
                     }
 
-                    // Handle clickable Android notification tap deep-links safely inside authenticated shell
-                    LaunchedEffect(notificationDestinationFromIntent, notificationAnalysisIdFromIntent) {
+                    // Handle clickable Android notification tap deep-links with strict UID verification
+                    LaunchedEffect(
+                        notificationDestinationFromIntent,
+                        notificationAnalysisIdFromIntent,
+                        notificationUidFromIntent,
+                        session.user.uid
+                    ) {
                         val dest = notificationDestinationFromIntent ?: return@LaunchedEffect
+                        val targetUid = notificationUidFromIntent
+                        if (!targetUid.isNullOrBlank() && targetUid != session.user.uid) {
+                            LrNotificationHelper.clearAccountNotifications(context)
+                            onClearNotificationIntent()
+                            return@LaunchedEffect
+                        }
                         when (dest) {
                             LrNotificationHelper.DEST_NOTIFICATIONS -> showNotificationsSheet = true
                             LrNotificationHelper.DEST_ACTIVITY -> navigateTopLevel("activity")
@@ -492,29 +508,39 @@ fun LrAppRoot(
                                                     profile = cloudProfile ?: session.profile,
                                                     memoryAvatar = memoryAvatar,
                                                     syncBanner = syncBanner,
-                                                    onOpenProfile = { navController.navigate(ProfileRoute) },
+                                                    onOpenProfile = {
+                                                        navController.navigate(ProfileRoute) { launchSingleTop = true }
+                                                    },
                                                     onCheckSomething = { navigateTopLevel("analyze") },
                                                     onOpenTool = { type ->
                                                         when (type) {
-                                                            AnalysisType.QR_CODE -> navController.navigate(QrScannerRoute)
-                                                            AnalysisType.APPLICATION_APK -> navController.navigate(ApkInspectorRoute)
-                                                            AnalysisType.IDENTITY_LOGIN -> navController.navigate(IdentitySafetyRoute)
-                                                            else -> navController.navigate(AnalyzeRoute(initialType = type.name))
+                                                            AnalysisType.QR_CODE -> navController.navigate(QrScannerRoute) { launchSingleTop = true }
+                                                            AnalysisType.APPLICATION_APK -> navController.navigate(ApkInspectorRoute) { launchSingleTop = true }
+                                                            AnalysisType.IDENTITY_LOGIN -> navController.navigate(IdentitySafetyRoute) { launchSingleTop = true }
+                                                            else -> navController.navigate(AnalyzeRoute(initialType = type.name)) { launchSingleTop = true }
                                                         }
                                                     },
                                                     onOpenActivity = { navigateTopLevel("activity") },
                                                     onOpenResult = { result ->
                                                         viewModel.setResultForView(result)
-                                                        navController.navigate(AnalysisResultRoute(result.analysisId))
+                                                        navController.navigate(AnalysisResultRoute(result.analysisId)) {
+                                                            launchSingleTop = true
+                                                        }
                                                     },
                                                     onOpenSafetyGuidance = {
-                                                        navController.navigate(SafetyRoute(initialSection = "personal"))
+                                                        navController.navigate(SafetyRoute(initialSection = "personal")) {
+                                                            launchSingleTop = true
+                                                        }
                                                     },
                                                     onOpenReportCybercrime = {
-                                                        navController.navigate(CybercrimeReportRoute())
+                                                        navController.navigate(CybercrimeReportRoute) {
+                                                            launchSingleTop = true
+                                                        }
                                                     },
                                                     onOpenEmergency = {
-                                                        navController.navigate(SafetyRoute(initialSection = "emergency"))
+                                                        navController.navigate(SafetyRoute(initialSection = "emergency")) {
+                                                            launchSingleTop = true
+                                                        }
                                                     },
                                                     onOpenSettings = { navigateTopLevel("settings") },
                                                     unreadNotificationsCount = cloudNotifications.count { !it.read },
@@ -535,9 +561,13 @@ fun LrAppRoot(
                                                         viewModel.updateProfileDetails(fn, ln, age, c, s, city, prof, disc, lang)
                                                     },
                                                     onRemoveAvatar = { viewModel.removeProfileAvatar() },
-                                                    onOpenAccountSecurity = { navController.navigate(AccountSecurityRoute) },
+                                                    onOpenAccountSecurity = {
+                                                        navController.navigate(AccountSecurityRoute) { launchSingleTop = true }
+                                                    },
                                                     onSignOut = { viewModel.signOut() },
-                                                    onOpenDeleteAccount = { navController.navigate(AccountDeletionRoute) },
+                                                    onOpenDeleteAccount = {
+                                                        navController.navigate(AccountDeletionRoute) { launchSingleTop = true }
+                                                    },
                                                     onBack = { navController.popBackStack() },
                                                     onResendVerificationEmail = { viewModel.resendVerificationEmail() },
                                                     onCheckEmailVerified = { viewModel.checkEmailVerifiedNow() }
@@ -573,6 +603,9 @@ fun LrAppRoot(
                                                 val parsedType = args.initialType?.let { name ->
                                                     AnalysisType.entries.firstOrNull { it.name == name }
                                                 }
+                                                val prefillText = androidx.compose.runtime.remember(entry.id) {
+                                                    viewModel.consumePendingAnalyzePrefillText()
+                                                }
                                                 AnalyzeScreen(
                                                     strings = strings,
                                                     preferences = prefs,
@@ -580,18 +613,20 @@ fun LrAppRoot(
                                                     ocrResult = ocrState,
                                                     isOcrLoading = isOcrLoading,
                                                     initialType = parsedType,
-                                                    initialText = args.initialText,
+                                                    initialText = prefillText,
                                                     draftsByType = draftsByType,
-                                                    draftStorageNotice = draftStorageNotice,
                                                     onSaveDraft = { type, p, s, h, ocr ->
                                                         viewModel.saveDraft(type, p, s, h, ocr)
                                                     },
                                                     onDiscardDraft = { type -> viewModel.discardDraft(type) },
-                                                    onDismissDraftNotice = { viewModel.dismissDraftStorageNotice() },
                                                     onSelectImageForOcr = { uri -> viewModel.extractImageOcrAndQr(uri) },
                                                     onClearOcr = { viewModel.clearOcrState() },
-                                                    onOpenQrScanner = { navController.navigate(QrScannerRoute) },
-                                                    onOpenApkInspector = { navController.navigate(ApkInspectorRoute) },
+                                                    onOpenQrScanner = {
+                                                        navController.navigate(QrScannerRoute) { launchSingleTop = true }
+                                                    },
+                                                    onOpenApkInspector = {
+                                                        navController.navigate(ApkInspectorRoute) { launchSingleTop = true }
+                                                    },
                                                     onRunAnalysis = { type, primary, secondary, headers, ocr, forceLocalOnly, onDone ->
                                                         viewModel.runAnalysis(
                                                             contentType = type,
@@ -617,43 +652,170 @@ fun LrAppRoot(
                                                 BackHandler { navController.popBackStack() }
                                                 val args = entry.toRoute<AnalysisResultRoute>()
                                                 LaunchedEffect(args.analysisId) {
-                                                    if (selectedResult?.analysisId != args.analysisId) {
+                                                    val alreadyMatches = when (val st = selectedResultState) {
+                                                        is SelectedAnalysisUiState.Loaded -> st.result.analysisId == args.analysisId
+                                                        is SelectedAnalysisUiState.Loading -> st.analysisId == args.analysisId
+                                                        else -> false
+                                                    }
+                                                    if (!alreadyMatches) {
                                                         viewModel.loadResultById(args.analysisId)
                                                     }
                                                 }
-                                                val currentResult = selectedResult
                                                 val successState = (analysisState as? AnalysisUiState.Success)
                                                     ?.takeIf { it.result.analysisId == args.analysisId }
                                                 val aiBanner = successState?.aiErrorBanner
                                                 val cloudSaveError = successState?.cloudSaveError
                                                 val isAiEnhancing = successState?.isAiEnhancementInProgress ?: false
-                                                if (currentResult != null) {
-                                                    AnalysisResultScreen(
-                                                        result = currentResult,
-                                                        strings = strings,
-                                                        language = prefs.language,
-                                                        aiBanner = aiBanner,
-                                                        trustedContacts = trustedContacts,
-                                                        onBack = { navController.popBackStack() },
-                                                        onToggleSave = { viewModel.toggleSaveResult(it) },
-                                                        onAnalyzeAnother = {
-                                                            viewModel.resetAnalysisState()
-                                                            navigateTopLevel("analyze")
-                                                        },
-                                                        onReportActivity = { summary ->
-                                                            navController.navigate(CybercrimeReportRoute(relatedSummary = summary))
-                                                        },
-                                                        cloudSaveError = cloudSaveError,
-                                                        maskContactIdentifiers = prefs.redactSensitiveInfo,
-                                                        isAiEnhancementInProgress = isAiEnhancing,
-                                                        onRetryCloudSave = { id -> viewModel.retryCloudSave(id) },
-                                                        onReanalyze = { res -> viewModel.reanalyzeResult(res) },
-                                                        onViewHistory = { navigateTopLevel("activity") },
-                                                        onReturnHome = { navigateTopLevel("home") },
-                                                        onReportIncorrectAssessment = { res, reason, onDone ->
-                                                            viewModel.reportIncorrectAssessment(res, reason, onDone)
+
+                                                when (val sel = selectedResultState) {
+                                                    is SelectedAnalysisUiState.Loaded -> {
+                                                        if (sel.result.analysisId == args.analysisId) {
+                                                            AnalysisResultScreen(
+                                                                result = sel.result,
+                                                                strings = strings,
+                                                                language = prefs.language,
+                                                                aiBanner = aiBanner,
+                                                                trustedContacts = trustedContacts,
+                                                                onBack = { navController.popBackStack() },
+                                                                onToggleSave = { viewModel.toggleSaveResult(it) },
+                                                                onAnalyzeAnother = {
+                                                                    viewModel.resetAnalysisState()
+                                                                    navigateTopLevel("analyze")
+                                                                },
+                                                                onReportActivity = { summary ->
+                                                                    viewModel.setPendingReportSummary(summary)
+                                                                    navController.navigate(CybercrimeReportRoute) {
+                                                                        launchSingleTop = true
+                                                                    }
+                                                                },
+                                                                cloudSaveError = cloudSaveError,
+                                                                maskContactIdentifiers = prefs.redactSensitiveInfo,
+                                                                isAiEnhancementInProgress = isAiEnhancing,
+                                                                onRetryCloudSave = { id -> viewModel.retryCloudSave(id) },
+                                                                onReanalyze = { res -> viewModel.reanalyzeResult(res) },
+                                                                onViewHistory = { navigateTopLevel("activity") },
+                                                                onReturnHome = { navigateTopLevel("home") },
+                                                                onReportIncorrectAssessment = { res, reason, onDone ->
+                                                                    viewModel.reportIncorrectAssessment(res, reason, onDone)
+                                                                }
+                                                            )
+                                                        } else {
+                                                            SelectedResultStateScreen(
+                                                                title = strings.sectionAssessment,
+                                                                onBack = { navController.popBackStack() }
+                                                            ) {
+                                                                LrLoadingState(message = "Loading safety analysis record…")
+                                                            }
                                                         }
-                                                    )
+                                                    }
+                                                    is SelectedAnalysisUiState.Idle,
+                                                    is SelectedAnalysisUiState.Loading -> {
+                                                        SelectedResultStateScreen(
+                                                            title = strings.sectionAssessment,
+                                                            onBack = { navController.popBackStack() }
+                                                        ) {
+                                                            LrLoadingState(
+                                                                message = "Loading safety analysis record…",
+                                                                modifier = Modifier.testTag("result_loading_state")
+                                                            )
+                                                        }
+                                                    }
+                                                    is SelectedAnalysisUiState.NotFound -> {
+                                                        SelectedResultStateScreen(
+                                                            title = strings.sectionAssessment,
+                                                            onBack = { navController.popBackStack() }
+                                                        ) {
+                                                            LrErrorState(
+                                                                title = "Analysis record not found",
+                                                                message = "This analysis record could not be found in your account history.",
+                                                                retryLabel = "Retry",
+                                                                onRetry = { viewModel.loadResultById(args.analysisId) },
+                                                                modifier = Modifier.testTag("result_not_found_state")
+                                                            )
+                                                            Spacer(modifier = Modifier.height(12.dp))
+                                                            LrSecondaryButton(
+                                                                text = "Back to Activity",
+                                                                onClick = { navigateTopLevel("activity") },
+                                                                modifier = Modifier.fillMaxWidth()
+                                                            )
+                                                        }
+                                                    }
+                                                    is SelectedAnalysisUiState.Deleted -> {
+                                                        SelectedResultStateScreen(
+                                                            title = strings.sectionAssessment,
+                                                            onBack = { navController.popBackStack() }
+                                                        ) {
+                                                            LrErrorState(
+                                                                title = "Analysis record deleted",
+                                                                message = "This analysis record was deleted from your account.",
+                                                                modifier = Modifier.testTag("result_deleted_state")
+                                                            )
+                                                            Spacer(modifier = Modifier.height(12.dp))
+                                                            LrSecondaryButton(
+                                                                text = "Back to Activity",
+                                                                onClick = { navigateTopLevel("activity") },
+                                                                modifier = Modifier.fillMaxWidth()
+                                                            )
+                                                        }
+                                                    }
+                                                    is SelectedAnalysisUiState.AccessDenied -> {
+                                                        SelectedResultStateScreen(
+                                                            title = strings.sectionAssessment,
+                                                            onBack = { navController.popBackStack() }
+                                                        ) {
+                                                            LrErrorState(
+                                                                title = "Access unavailable",
+                                                                message = sel.message,
+                                                                modifier = Modifier.testTag("result_access_denied_state")
+                                                            )
+                                                            Spacer(modifier = Modifier.height(12.dp))
+                                                            LrSecondaryButton(
+                                                                text = "Return Home",
+                                                                onClick = { navigateTopLevel("home") },
+                                                                modifier = Modifier.fillMaxWidth()
+                                                            )
+                                                        }
+                                                    }
+                                                    is SelectedAnalysisUiState.OfflineUnavailable -> {
+                                                        SelectedResultStateScreen(
+                                                            title = strings.sectionAssessment,
+                                                            onBack = { navController.popBackStack() }
+                                                        ) {
+                                                            LrErrorState(
+                                                                title = "Offline — record unavailable",
+                                                                message = sel.message,
+                                                                retryLabel = "Retry",
+                                                                onRetry = { viewModel.loadResultById(args.analysisId) },
+                                                                modifier = Modifier.testTag("result_offline_state")
+                                                            )
+                                                            Spacer(modifier = Modifier.height(12.dp))
+                                                            LrSecondaryButton(
+                                                                text = "Back to Activity",
+                                                                onClick = { navigateTopLevel("activity") },
+                                                                modifier = Modifier.fillMaxWidth()
+                                                            )
+                                                        }
+                                                    }
+                                                    is SelectedAnalysisUiState.Error -> {
+                                                        SelectedResultStateScreen(
+                                                            title = strings.sectionAssessment,
+                                                            onBack = { navController.popBackStack() }
+                                                        ) {
+                                                            LrErrorState(
+                                                                title = "Unable to load record",
+                                                                message = sel.message,
+                                                                retryLabel = "Retry",
+                                                                onRetry = { viewModel.loadResultById(args.analysisId) },
+                                                                modifier = Modifier.testTag("result_error_state")
+                                                            )
+                                                            Spacer(modifier = Modifier.height(12.dp))
+                                                            LrSecondaryButton(
+                                                                text = "Back to Activity",
+                                                                onClick = { navigateTopLevel("activity") },
+                                                                modifier = Modifier.fillMaxWidth()
+                                                            )
+                                                        }
+                                                    }
                                                 }
                                             }
 
@@ -665,7 +827,9 @@ fun LrAppRoot(
                                                     maskContactIdentifiers = prefs.redactSensitiveInfo,
                                                     onOpenResult = { result ->
                                                         viewModel.setResultForView(result)
-                                                        navController.navigate(AnalysisResultRoute(result.analysisId))
+                                                        navController.navigate(AnalysisResultRoute(result.analysisId)) {
+                                                            launchSingleTop = true
+                                                        }
                                                     },
                                                     onDeleteRecord = { viewModel.deleteActivity(it) },
                                                     onDeleteRecords = { viewModel.deleteActivities(it) },
@@ -689,8 +853,12 @@ fun LrAppRoot(
                                                     strings = strings,
                                                     language = prefs.language,
                                                     initialSection = args.initialSection,
-                                                    onOpenIdentityChecklists = { navController.navigate(IdentitySafetyRoute) },
-                                                    onOpenReporting = { navController.navigate(CybercrimeReportRoute()) }
+                                                    onOpenIdentityChecklists = {
+                                                        navController.navigate(IdentitySafetyRoute) { launchSingleTop = true }
+                                                    },
+                                                    onOpenReporting = {
+                                                        navController.navigate(CybercrimeReportRoute) { launchSingleTop = true }
+                                                    }
                                                 )
                                             }
 
@@ -702,10 +870,16 @@ fun LrAppRoot(
                                                     profile = cloudProfile ?: session.profile,
                                                     memoryAvatar = memoryAvatar,
                                                     syncBanner = syncBanner,
-                                                    onOpenProfile = { navController.navigate(ProfileRoute) },
-                                                    onOpenAccountSecurity = { navController.navigate(AccountSecurityRoute) },
+                                                    onOpenProfile = {
+                                                        navController.navigate(ProfileRoute) { launchSingleTop = true }
+                                                    },
+                                                    onOpenAccountSecurity = {
+                                                        navController.navigate(AccountSecurityRoute) { launchSingleTop = true }
+                                                    },
                                                     onSignOut = { viewModel.signOut() },
-                                                    onOpenDeleteAccount = { navController.navigate(AccountDeletionRoute) },
+                                                    onOpenDeleteAccount = {
+                                                        navController.navigate(AccountDeletionRoute) { launchSingleTop = true }
+                                                    },
                                                     onSetThemeMode = { viewModel.setThemeMode(it) },
                                                     onSetLanguage = { viewModel.setLanguage(it) },
                                                     onSetLocalOnly = { viewModel.setLocalOnlyProcessing(it) },
@@ -717,8 +891,12 @@ fun LrAppRoot(
                                                     onSetNotificationsEnabled = { viewModel.setNotificationsEnabled(it) },
                                                     onSetSafetyReminders = { viewModel.setSafetyRemindersEnabled(it) },
                                                     onSetAnalysisNotifications = { viewModel.setAnalysisNotificationsEnabled(it) },
-                                                    onOpenTrustedContacts = { navController.navigate(TrustedContactsRoute) },
-                                                    onOpenAttackLab = { navController.navigate(AttackLabRoute) }
+                                                    onOpenTrustedContacts = {
+                                                        navController.navigate(TrustedContactsRoute) { launchSingleTop = true }
+                                                    },
+                                                    onOpenAttackLab = {
+                                                        navController.navigate(AttackLabRoute) { launchSingleTop = true }
+                                                    }
                                                 )
                                             }
 
@@ -735,7 +913,9 @@ fun LrAppRoot(
                                                         )
                                                     },
                                                     onNavigateToResult = { result ->
-                                                        navController.navigate(AnalysisResultRoute(result.analysisId))
+                                                        navController.navigate(AnalysisResultRoute(result.analysisId)) {
+                                                            launchSingleTop = true
+                                                        }
                                                     },
                                                     onBack = { navController.popBackStack() },
                                                     onClearQrOcr = { viewModel.clearQrOcrState() }
@@ -768,7 +948,9 @@ fun LrAppRoot(
                                                     },
                                                     onClearApkError = { viewModel.clearApkError() },
                                                     onNavigateToResult = { result ->
-                                                        navController.navigate(AnalysisResultRoute(result.analysisId))
+                                                        navController.navigate(AnalysisResultRoute(result.analysisId)) {
+                                                            launchSingleTop = true
+                                                        }
                                                     },
                                                     onBack = { navController.popBackStack() }
                                                 )
@@ -782,7 +964,9 @@ fun LrAppRoot(
                                                         viewModel.toggleChecklistItem(cid, iid, checked)
                                                     },
                                                     onAnalyzeLoginAlert = {
-                                                        navController.navigate(AnalyzeRoute(initialType = AnalysisType.IDENTITY_LOGIN.name))
+                                                        navController.navigate(AnalyzeRoute(initialType = AnalysisType.IDENTITY_LOGIN.name)) {
+                                                            launchSingleTop = true
+                                                        }
                                                     },
                                                     onBack = { navController.popBackStack() }
                                                 )
@@ -790,9 +974,11 @@ fun LrAppRoot(
 
                                             composable<CybercrimeReportRoute> { entry ->
                                                 BackHandler { navController.popBackStack() }
-                                                val args = entry.toRoute<CybercrimeReportRoute>()
+                                                val initialSummary = androidx.compose.runtime.remember(entry.id) {
+                                                    viewModel.consumePendingReportSummary()
+                                                }
                                                 CybercrimeReportingScreen(
-                                                    initialSummary = args.relatedSummary,
+                                                    initialSummary = initialSummary,
                                                     onBack = { navController.popBackStack() },
                                                     canSaveDraft = true,
                                                     savedDrafts = cloudReports,
@@ -866,5 +1052,38 @@ internal fun navigateTopLevelDestination(
             saveState = false
         }
         launchSingleTop = true
+    }
+}
+
+@Composable
+private fun SelectedResultStateScreen(
+    title: String,
+    onBack: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    val colors = LocalLrColors.current
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.primaryBackground),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 640.dp)
+        ) {
+            LrTopBar(title = title, onBack = onBack)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    content()
+                }
+            }
+        }
     }
 }

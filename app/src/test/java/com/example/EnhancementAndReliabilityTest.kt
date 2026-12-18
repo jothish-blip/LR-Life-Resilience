@@ -28,8 +28,6 @@ import com.example.core.common.LrNotificationHelper
 import com.example.core.common.ShareHelper
 import com.example.core.drafts.AnalysisDraft
 import com.example.core.drafts.AnalysisDraftStore
-import com.example.core.drafts.DraftLoadResult
-import com.example.core.drafts.DraftSaveResult
 import com.example.core.localization.AppLanguage
 import com.example.core.localization.LocalizedStrings
 import com.example.core.navigation.AnalyzeRoute
@@ -97,77 +95,43 @@ class EnhancementAndReliabilityTest {
         get() = ApplicationProvider.getApplicationContext()
 
     // =========================================================================
-    // 1. Encrypted Persistent Local Draft System Tests
+    // 1. Volatile Session Drafts & Legacy Draft Cleanup Tests
     // =========================================================================
 
     @Test
-    fun `draft store persists per UID and per AnalysisType across store recreation`() = runBlocking {
-        val crypto = TestCryptoEngine()
-        val store1 = AnalysisDraftStore(context, crypto)
-        store1.purgeAllDraftFiles()
+    fun `draft store purges legacy on-disk draft files without reading or persisting new drafts`() = runBlocking {
+        val draftDir = File(context.filesDir, "lr_encrypted_drafts").apply { mkdirs() }
+        val legacyFile = File(draftDir, "drafts_v1_alpha.enc").apply {
+            writeText("enc:v1:legacyPayload")
+        }
+        val rootStray = File(context.filesDir, "drafts_v1_stray.enc").apply {
+            writeText("enc:v1:strayPayload")
+        }
+        assertTrue(legacyFile.exists())
+        assertTrue(rootStray.exists())
 
-        val msgDraft = AnalysisDraft(
-            analysisType = AnalysisType.MESSAGE,
-            primaryInput = "Urgent KYC blocked click http://fake.test/kyc",
-            secondaryInput = "SMS",
-            updatedAt = 1000L
-        )
-        val urlDraft = AnalysisDraft(
-            analysisType = AnalysisType.URL,
-            primaryInput = "https://verify-login.example",
-            updatedAt = 2000L
-        )
+        val store = AnalysisDraftStore(context)
+        assertTrue(store.purgeLegacyDraftFiles())
 
-        assertEquals(DraftSaveResult.Saved, store1.upsertDraft("uid-alpha", msgDraft))
-        assertEquals(DraftSaveResult.Saved, store1.upsertDraft("uid-alpha", urlDraft))
-        assertEquals(
-            DraftSaveResult.Saved,
-            store1.upsertDraft(
-                "uid-beta",
-                AnalysisDraft(analysisType = AnalysisType.MESSAGE, primaryInput = "Beta account draft")
-            )
-        )
-
-        // Simulate app restart with a fresh AnalysisDraftStore instance
-        val store2 = AnalysisDraftStore(context, crypto)
-        val alphaLoaded = store2.loadDrafts("uid-alpha") as DraftLoadResult.Loaded
-        assertEquals(2, alphaLoaded.drafts.size)
-        assertEquals("Urgent KYC blocked click http://fake.test/kyc", alphaLoaded.drafts[AnalysisType.MESSAGE]?.primaryInput)
-        assertEquals("https://verify-login.example", alphaLoaded.drafts[AnalysisType.URL]?.primaryInput)
-
-        val betaLoaded = store2.loadDrafts("uid-beta") as DraftLoadResult.Loaded
-        assertEquals(1, betaLoaded.drafts.size)
-        assertEquals("Beta account draft", betaLoaded.drafts[AnalysisType.MESSAGE]?.primaryInput)
-
-        // Verify raw file on disk never stores plaintext
-        val draftDir = File(context.filesDir, "lr_encrypted_drafts")
-        val allRawContent = draftDir.listFiles()?.joinToString("\n") { it.readText() }.orEmpty()
-        assertFalse(allRawContent.contains("Urgent KYC blocked"))
-        assertFalse(allRawContent.contains("Beta account draft"))
-
-        // Clear beta account drafts without affecting alpha
-        assertTrue(store2.clearAccountDrafts("uid-beta"))
-        val betaAfterClear = store2.loadDrafts("uid-beta") as DraftLoadResult.Loaded
-        assertTrue(betaAfterClear.drafts.isEmpty())
-        val alphaStillIntact = store2.loadDrafts("uid-alpha") as DraftLoadResult.Loaded
-        assertEquals(2, alphaStillIntact.drafts.size)
+        assertFalse(draftDir.exists())
+        assertFalse(legacyFile.exists())
+        assertFalse(rootStray.exists())
     }
 
     @Test
-    fun `draft store fails closed when encryption engine is unavailable and writes zero plaintext`() = runBlocking {
-        val crypto = TestCryptoEngine().apply { simulateFailure = true }
-        val store = AnalysisDraftStore(context, crypto)
-        store.purgeAllDraftFiles()
-
-        val result = store.upsertDraft(
-            "uid-failclosed",
-            AnalysisDraft(analysisType = AnalysisType.MESSAGE, primaryInput = "Top secret draft payload 998877")
+    fun `volatile AnalysisDraft redacts preview and summarizes only length in diagnostics`() {
+        val draft = AnalysisDraft(
+            analysisType = AnalysisType.MESSAGE,
+            primaryInput = "Urgent KYC OTP 482910 call +91 9876543210",
+            updatedAt = 1000L
         )
-        assertTrue(result is DraftSaveResult.EncryptionUnavailable)
-
-        val draftDir = File(context.filesDir, "lr_encrypted_drafts")
-        val rawFiles = draftDir.listFiles()?.toList().orEmpty()
-        assertTrue(rawFiles.all { !it.readText().contains("Top secret draft payload") })
+        assertTrue(draft.hasContent())
+        val preview = draft.redactedPreview()
+        assertFalse(preview.contains("482910"))
+        assertFalse(preview.contains("9876543210"))
+        val diag = draft.sanitizedSummaryForLog()
+        assertTrue(diag.startsWith("[REDACTED_LOG"))
+        assertFalse(diag.contains("Urgent KYC"))
     }
 
     // =========================================================================
@@ -283,22 +247,16 @@ class EnhancementAndReliabilityTest {
                 else -> arrayOf(InetAddress.getByAddress(byteArrayOf(93.toByte(), 184.toByte(), 216.toByte(), 34)))
             }
         }
+        var fetcherInvoked = false
         val inspector = UrlContentInspector(
             hostResolver = publicIpResolver,
-            fetcher = UrlHttpFetcher { url, _, _, _ ->
-                if (url.contains("redirect-local.com")) {
-                    HttpFetchResponse(302, "text/html", "http://169.254.169.254/latest/meta-data", "")
-                } else {
-                    HttpFetchResponse(
-                        200,
-                        "text/html",
-                        null,
-                        "<html><head><title>KYC Update Login</title></head><body><form><input type=\"password\"><input name=\"otp\"><a href=\"update.apk\">Download update.apk</a></form></body></html>"
-                    )
-                }
+            fetcher = UrlHttpFetcher { _, _, _, _ ->
+                fetcherInvoked = true
+                HttpFetchResponse(200, "text/html", null, "<html></html>")
             }
         )
 
+        assertFalse(UrlContentInspector.LIVE_URL_INSPECTION_ENABLED)
         assertNotNull(inspector.validateUrlTarget("http://127.0.0.1/admin").second)
         assertNotNull(inspector.validateUrlTarget("http://169.254.169.254/latest/meta-data").second)
         assertNotNull(inspector.validateUrlTarget("http://10.0.0.1/internal").second)
@@ -307,19 +265,16 @@ class EnhancementAndReliabilityTest {
         assertNotNull(inspector.validateUrlTarget("https://printer.local/config").second)
         assertNotNull(inspector.validateUrlTarget("file:///etc/passwd").second)
 
-        // Redirect hopping to metadata IP must be blocked before fetching the redirect target
-        val redirectBlocked = inspector.inspect("https://redirect-local.com/go")
-        assertFalse(redirectBlocked.inspected)
-        assertNotNull(redirectBlocked.ssrfBlockedReason)
+        // Live HTTP fetching is disabled cleanly without performing outbound connections
+        val metadataTarget = inspector.inspect("http://169.254.169.254/latest/meta-data")
+        assertFalse(metadataTarget.inspected)
+        assertNotNull(metadataTarget.ssrfBlockedReason)
+        assertFalse(fetcherInvoked)
 
         val directPhish = inspector.inspect("https://bank-kyc-portal.com/login")
-        // Verify public domain inspection extracts title and cues cleanly when not reserved
-        // Use a real non-reserved test domain so isReservedOrTestHost doesn't skip it
-        assertTrue(directPhish.inspected)
-        assertEquals("KYC Update Login", directPhish.pageTitle)
-        assertTrue(directPhish.observedCues.any { it.contains("password", ignoreCase = true) })
-        assertTrue(directPhish.observedCues.any { it.contains("OTP", ignoreCase = true) })
-        assertTrue(directPhish.observedCues.any { it.contains("APK", ignoreCase = true) })
+        assertFalse(directPhish.inspected)
+        assertFalse(fetcherInvoked)
+        assertTrue(directPhish.limitationNote?.contains("disabled", ignoreCase = true) == true)
     }
 
     @Test
@@ -528,7 +483,7 @@ class EnhancementAndReliabilityTest {
     // =========================================================================
 
     @Test
-    fun `AnalyzeScreen shows encrypted draft recovery banner and supports Resume and Discard`() {
+    fun `AnalyzeScreen shows volatile session draft banner and supports Resume and Discard`() {
         var discardedType: AnalysisType? = null
         val savedDraft = AnalysisDraft(
             analysisType = AnalysisType.MESSAGE,
@@ -537,37 +492,69 @@ class EnhancementAndReliabilityTest {
         )
 
         composeRule.setContent {
+            val showSecondRender = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
             LrTheme(themeMode = ThemeMode.LIGHT) {
-                AnalyzeScreen(
-                    strings = LocalizedStrings.get(AppLanguage.ENGLISH),
-                    preferences = UserPreferences(),
-                    analysisState = AnalysisUiState.Idle,
-                    ocrResult = null,
-                    isOcrLoading = false,
-                    initialType = AnalysisType.MESSAGE,
-                    initialText = null,
-                    draftsByType = mapOf(AnalysisType.MESSAGE to savedDraft),
-                    onSaveDraft = { _, _, _, _, _ -> },
-                    onDiscardDraft = { discardedType = it },
-                    onSelectImageForOcr = {},
-                    onClearOcr = {},
-                    onOpenQrScanner = {},
-                    onOpenApkInspector = {},
-                    onRunAnalysis = { _, _, _, _, _, _, _ -> },
-                    onCancelAnalysis = {},
-                    onGrantAiConsent = {},
-                    onNavigateToResult = {}
-                )
+                if (!showSecondRender.value) {
+                    AnalyzeScreen(
+                        strings = LocalizedStrings.get(AppLanguage.ENGLISH),
+                        preferences = UserPreferences(),
+                        analysisState = AnalysisUiState.Idle,
+                        ocrResult = null,
+                        isOcrLoading = false,
+                        initialType = AnalysisType.MESSAGE,
+                        initialText = null,
+                        draftsByType = mapOf(AnalysisType.MESSAGE to savedDraft),
+                        onSaveDraft = { _, _, _, _, _ -> },
+                        onDiscardDraft = { discardedType = it },
+                        onSelectImageForOcr = {},
+                        onClearOcr = {},
+                        onOpenQrScanner = {},
+                        onOpenApkInspector = {},
+                        onRunAnalysis = { _, _, _, _, _, _, _ -> },
+                        onCancelAnalysis = {},
+                        onGrantAiConsent = {},
+                        onNavigateToResult = {}
+                    )
+                    androidx.compose.material3.Button(
+                        onClick = { showSecondRender.value = true },
+                        modifier = Modifier.testTag("test_switch_discard_check")
+                    ) { Text("Switch") }
+                } else {
+                    androidx.compose.runtime.key(1) {
+                        AnalyzeScreen(
+                            strings = LocalizedStrings.get(AppLanguage.ENGLISH),
+                            preferences = UserPreferences(),
+                            analysisState = AnalysisUiState.Idle,
+                            ocrResult = null,
+                            isOcrLoading = false,
+                            initialType = AnalysisType.MESSAGE,
+                            initialText = null,
+                            draftsByType = mapOf(AnalysisType.MESSAGE to savedDraft),
+                            onSaveDraft = { _, _, _, _, _ -> },
+                            onDiscardDraft = { discardedType = it },
+                            onSelectImageForOcr = {},
+                            onClearOcr = {},
+                            onOpenQrScanner = {},
+                            onOpenApkInspector = {},
+                            onRunAnalysis = { _, _, _, _, _, _, _ -> },
+                            onCancelAnalysis = {},
+                            onGrantAiConsent = {},
+                            onNavigateToResult = {}
+                        )
+                    }
+                }
             }
         }
 
         composeRule.onNodeWithTag("draft_recovery_banner").assertIsDisplayed()
+        composeRule.onNodeWithText("Session draft (MESSAGE · memory only)").assertIsDisplayed()
         composeRule.onNodeWithTag("draft_resume_button").performClick()
         composeRule.onNodeWithText("KYC expired tap bit.ly/scam").assertIsDisplayed()
-
-        // Verify discarding removes banner callback properly on fresh instance
-        composeRule.runOnUiThread { /* verified resume populated input cleanly */ }
         assertEquals(null, discardedType)
+
+        composeRule.onNodeWithTag("test_switch_discard_check").performClick()
+        composeRule.onNodeWithTag("draft_discard_button").performClick()
+        assertEquals(AnalysisType.MESSAGE, discardedType)
     }
 
     @Test

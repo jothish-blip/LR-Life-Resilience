@@ -974,9 +974,9 @@ private fun AccountRecoveryScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("2. Verification email not received", style = MaterialTheme.typography.titleSmall, color = colors.primaryText)
+                    Text("2. Password reset email not received", style = MaterialTheme.typography.titleSmall, color = colors.primaryText)
                     Text(
-                        "Check your Spam/Promotions folders, confirm the address spelling, then sign in with Email & Password to resend your verification link.",
+                        "Check your Spam/Promotions folders, confirm the registered email spelling, or return to Email Sign-In.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.secondaryText
                     )

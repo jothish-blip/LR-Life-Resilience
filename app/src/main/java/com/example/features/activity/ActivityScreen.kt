@@ -38,7 +38,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,13 +86,13 @@ fun ActivityScreen(
     val colors = LocalLrColors.current
     val context = LocalContext.current
 
-    var searchQuery by rememberSaveable { mutableStateOf("") }
-    var selectedTypeFilter by rememberSaveable { mutableStateOf("ALL") }
-    var selectedAssessmentFilter by rememberSaveable { mutableStateOf("ALL") }
-    var selectedDateFilter by rememberSaveable { mutableStateOf("ALL") } // ALL, 7D, 30D
-    var selectionMode by rememberSaveable { mutableStateOf(false) }
-    var selectedIds by rememberSaveable { mutableStateOf(listOf<String>()) }
-    var showClearDialog by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedTypeFilter by remember { mutableStateOf("ALL") }
+    var selectedAssessmentFilter by remember { mutableStateOf("ALL") }
+    var selectedDateFilter by remember { mutableStateOf("ALL") } // ALL, 7D, 30D
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf(listOf<String>()) }
+    var showClearDialog by remember { mutableStateOf(false) }
 
     val now = System.currentTimeMillis()
     val filtered = remember(records, searchQuery, selectedTypeFilter, selectedAssessmentFilter, selectedDateFilter) {

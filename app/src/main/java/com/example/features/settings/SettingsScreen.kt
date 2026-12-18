@@ -589,7 +589,7 @@ fun SettingsScreen(
                     title = "Open-source licenses",
                     onClick = {
                         aboutTopic = "Open-source libraries" to
-                            "Built with Jetpack Compose, Material 3, Firebase Auth, Cloud Firestore, Cloud Storage, Firebase App Check, Cloud AI SDKs, Credential Manager, DataStore, Navigation Compose, WorkManager, CameraX, and ML Kit."
+                            "Built with Jetpack Compose, Material 3, Firebase Auth, Cloud Firestore, Firebase AI Logic, Firebase App Check, Remote Config, Credential Manager, DataStore, Navigation Compose, WorkManager, CameraX, and ML Kit."
                     }
                 )
                 LrSettingsRow(

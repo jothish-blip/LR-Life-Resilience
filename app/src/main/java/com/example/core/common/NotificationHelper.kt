@@ -19,10 +19,10 @@ import androidx.work.WorkerParameters
 import com.example.MainActivity
 import com.example.R
 import com.example.core.firebase.FirebaseProvider
-import com.example.data.local.UserPreferencesRepository
+import com.example.data.remote.CloudUserRepository
+import com.example.data.remote.ProfileFetchResult
 import com.example.domain.model.AnalysisResult
 import com.example.domain.model.AssessmentLevel
-import kotlinx.coroutines.flow.first
 import java.util.concurrent.TimeUnit
 
 object LrNotificationHelper {
@@ -39,6 +39,7 @@ object LrNotificationHelper {
 
     const val EXTRA_NOTIFICATION_DESTINATION = "lr_extra_notification_destination"
     const val EXTRA_NOTIFICATION_ANALYSIS_ID = "lr_extra_notification_analysis_id"
+    const val EXTRA_NOTIFICATION_UID = "lr_extra_notification_uid"
 
     const val DEST_NOTIFICATIONS = "notifications"
     const val DEST_ACTIVITY = "activity"
@@ -91,12 +92,16 @@ object LrNotificationHelper {
     fun buildTapIntent(
         context: Context,
         destination: String,
-        analysisId: String? = null
+        analysisId: String? = null,
+        targetUid: String? = null
     ): Intent = Intent(context, MainActivity::class.java).apply {
         flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         putExtra(EXTRA_NOTIFICATION_DESTINATION, destination)
         if (!analysisId.isNullOrBlank()) {
             putExtra(EXTRA_NOTIFICATION_ANALYSIS_ID, analysisId)
+        }
+        if (!targetUid.isNullOrBlank()) {
+            putExtra(EXTRA_NOTIFICATION_UID, targetUid)
         }
     }
 
@@ -104,9 +109,10 @@ object LrNotificationHelper {
         context: Context,
         requestCode: Int,
         destination: String,
-        analysisId: String? = null
+        analysisId: String? = null,
+        targetUid: String? = null
     ): PendingIntent {
-        val intent = buildTapIntent(context, destination, analysisId)
+        val intent = buildTapIntent(context, destination, analysisId, targetUid)
         return PendingIntent.getActivity(
             context,
             requestCode,
@@ -122,24 +128,40 @@ object LrNotificationHelper {
         body: String,
         channelId: String = CHANNEL_SAFETY_REMINDERS,
         destination: String = DEST_NOTIFICATIONS,
-        analysisId: String? = null
+        analysisId: String? = null,
+        targetUid: String? = null
     ): Boolean {
         ensureNotificationChannels(context)
         if (!hasNotificationPermission(context)) {
             return false
+        }
+        if (!targetUid.isNullOrBlank()) {
+            val activeUid = runCatching { FirebaseProvider.auth(context).currentUser?.uid }.getOrNull()
+            if (activeUid != targetUid) {
+                return false
+            }
         }
         val priority = if (channelId == CHANNEL_SECURITY_ALERTS) {
             NotificationCompat.PRIORITY_HIGH
         } else {
             NotificationCompat.PRIORITY_DEFAULT
         }
-        val tapIntent = createTapPendingIntent(context, id, destination, analysisId)
+        val tapIntent = createTapPendingIntent(context, id, destination, analysisId, targetUid)
+        val publicVersion = NotificationCompat.Builder(context, channelId)
+            .setSmallIcon(R.drawable.ic_lr_shield)
+            .setContentTitle("LR Security Update")
+            .setContentText("Open LR to view details")
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .build()
+
         val notification = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_lr_shield)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(priority)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicVersion)
             .setAutoCancel(true)
             .setContentIntent(tapIntent)
             .build()
@@ -157,7 +179,8 @@ object LrNotificationHelper {
         title: String,
         body: String,
         destination: String = DEST_NOTIFICATIONS,
-        analysisId: String? = null
+        analysisId: String? = null,
+        targetUid: String? = null
     ): Boolean {
         val id = (System.currentTimeMillis() % 100_000).toInt() + 2000
         return postNotification(
@@ -167,22 +190,28 @@ object LrNotificationHelper {
             body = body,
             channelId = CHANNEL_SECURITY_ALERTS,
             destination = destination,
-            analysisId = analysisId
+            analysisId = analysisId,
+            targetUid = targetUid
         )
     }
 
     fun postAnalysisNotification(
         context: Context,
-        result: AnalysisResult
+        result: AnalysisResult,
+        targetUid: String? = null
     ): Boolean {
         val isHighRisk = result.assessment == AssessmentLevel.HIGH_RISK
         val channel = if (isHighRisk) CHANNEL_SECURITY_ALERTS else CHANNEL_ANALYSIS_UPDATES
         val title = when (result.assessment) {
-            AssessmentLevel.HIGH_RISK -> "High-risk warning: ${result.sanitizedTitle.take(40)}"
-            AssessmentLevel.POTENTIAL_RISK -> "Caution advised: ${result.sanitizedTitle.take(40)}"
-            else -> "Safety check complete: ${result.sanitizedTitle.take(40)}"
+            AssessmentLevel.HIGH_RISK -> "High-risk safety alert ready"
+            AssessmentLevel.POTENTIAL_RISK -> "Caution advised on recent check"
+            else -> "Safety check complete"
         }
-        val body = result.summary.take(180)
+        val body = when (result.assessment) {
+            AssessmentLevel.HIGH_RISK -> "Open LR to review this high-risk assessment privately."
+            AssessmentLevel.POTENTIAL_RISK -> "Open LR to review safety guidance privately."
+            else -> "Open LR to view your safety assessment."
+        }
         val destination = if (result.analysisId.isNotBlank()) DEST_RESULT else DEST_ACTIVITY
         val id = (result.analysisId.hashCode() and 0x7FFF) + 3000
         return postNotification(
@@ -192,7 +221,8 @@ object LrNotificationHelper {
             body = body,
             channelId = channel,
             destination = destination,
-            analysisId = result.analysisId
+            analysisId = result.analysisId,
+            targetUid = targetUid
         )
     }
 
@@ -238,18 +268,33 @@ class LrSafetyReminderWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        val hasSignedInUser = runCatching {
-            FirebaseProvider.auth(applicationContext).currentUser != null
-        }.getOrDefault(false)
-        if (!hasSignedInUser) {
+        val currentUser = runCatching {
+            FirebaseProvider.auth(applicationContext).currentUser
+        }.getOrNull() ?: return Result.success()
+
+        val targetUid = currentUser.uid
+        if (targetUid.isBlank()) return Result.success()
+
+        val cloudRepo = CloudUserRepository(applicationContext)
+        val profileRes = cloudRepo.fetchUserProfileDetailed(targetUid)
+        if (profileRes !is ProfileFetchResult.Found ||
+            profileRes.profile.accountStatus.equals("DELETING", ignoreCase = true)
+        ) {
             return Result.success()
         }
-        val prefs = runCatching {
-            UserPreferencesRepository(applicationContext).preferences.first()
+
+        val prefs = cloudRepo.fetchPreferences(targetUid).getOrNull() ?: return Result.success()
+        if (!prefs.notificationsEnabled || !prefs.safetyRemindersEnabled) {
+            return Result.success()
+        }
+
+        val currentUidAfterFetch = runCatching {
+            FirebaseProvider.auth(applicationContext).currentUser?.uid
         }.getOrNull()
-        if (prefs != null && (!prefs.notificationsEnabled || !prefs.safetyRemindersEnabled)) {
+        if (currentUidAfterFetch != targetUid) {
             return Result.success()
         }
+
         val tips = listOf(
             "Reminder: Never enter your UPI PIN or scan a QR code to receive money or refunds.",
             "Reminder: Genuine banks and authorities never ask you to share an OTP or stay on a 'digital arrest' video call.",
@@ -262,7 +307,8 @@ class LrSafetyReminderWorker(
             title = "LR Digital Safety Check",
             body = tip,
             channelId = LrNotificationHelper.CHANNEL_SAFETY_REMINDERS,
-            destination = LrNotificationHelper.DEST_SAFETY
+            destination = LrNotificationHelper.DEST_SAFETY,
+            targetUid = targetUid
         )
         return Result.success()
     }

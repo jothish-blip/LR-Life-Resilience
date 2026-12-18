@@ -54,6 +54,14 @@ sealed interface AuthSessionState {
     ) : AuthSessionState
 }
 
+sealed interface AuthDeletionOutcome {
+    data object Deleted : AuthDeletionOutcome
+    data class RequiresRecentLogin(val message: String) : AuthDeletionOutcome
+    data class SessionMissing(val message: String) : AuthDeletionOutcome
+    data class SessionMismatch(val message: String) : AuthDeletionOutcome
+    data class Failed(val error: Throwable, val message: String) : AuthDeletionOutcome
+}
+
 sealed interface AuthOperationOutcome {
     data class Success(
         val user: AuthUserSummary,
@@ -72,18 +80,11 @@ sealed interface AuthOperationOutcome {
 }
 
 /**
- * TEMPORARY DEVELOPMENT / TESTING AUTHENTICATION POLICY (LR-P05 Workstream 03).
+ * DEFERRED EMAIL VERIFICATION POLICY (Phase 04 / Phase 05 Closeout).
  *
- * Allows newly created and existing Email & Password users with `emailVerified == false`
- * to proceed through Personalized Onboarding and use the application during development/testing.
- *
- * Preserved security guarantees:
- * - Genuine Firebase `user.emailVerified` status is never forged or marked verified client-side.
- * - Strict Firebase UID ownership (`isOwner(uid)`), tombstones, and schema checks remain enforced.
- *
- * PRODUCTION RESTORATION:
- * 1. Set `REQUIRE_EMAIL_VERIFICATION_FOR_ACCESS = true` here.
- * 2. Restore `isOwner(uid) && isEmailVerifiedIfPasswordProvider()` in `/firestore.rules`.
+ * Email verification is intentionally deferred while UID-isolated Firestore rules and
+ * authentication remain active. LR never sends automatic verification emails during
+ * registration, login, or provider linking, and never forges `user.emailVerified`.
  */
 object AuthVerificationPolicy {
     const val REQUIRE_EMAIL_VERIFICATION_FOR_ACCESS: Boolean = false

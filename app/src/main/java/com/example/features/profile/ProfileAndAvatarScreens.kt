@@ -307,7 +307,7 @@ fun ProfileScreen(
                             color = colors.secondaryText
                         )
                         Text(
-                            text = "Region: $regionText • Email status: ${if (user.emailVerified) "Verified" else "Pending verification"}",
+                            text = "Region: $regionText • Account: ${if (user.emailVerified) "Email verified" else "Active"}",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.secondaryText
                         )
@@ -318,57 +318,6 @@ fun ProfileScreen(
                                 onClick = onRemoveAvatar,
                                 testTag = "profile_remove_photo_button"
                             )
-                        }
-                    }
-                }
-
-                if (!user.email.isNullOrBlank() && !user.emailVerified) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = colors.secondaryBackground,
-                        border = BorderStroke(1.dp, colors.border),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("profile_verification_pending_card")
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.MarkEmailRead,
-                                    contentDescription = null,
-                                    tint = colors.primaryText
-                                )
-                                Text(
-                                    text = strings.emailVerificationPendingTitle,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = colors.primaryText
-                                )
-                            }
-                            Text(
-                                text = strings.emailVerificationPendingBody,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.secondaryText
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                LrSecondaryButton(
-                                    text = strings.resendVerificationLabel,
-                                    onClick = onResendVerificationEmail,
-                                    modifier = Modifier.weight(1f),
-                                    testTag = "profile_resend_verification_button"
-                                )
-                                LrSecondaryButton(
-                                    text = strings.checkVerificationLabel,
-                                    onClick = onCheckEmailVerified,
-                                    modifier = Modifier.weight(1f),
-                                    testTag = "profile_check_verified_button"
-                                )
-                            }
                         }
                     }
                 }

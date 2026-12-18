@@ -460,15 +460,19 @@ test("17. Kotlin-mirrored subcollection list queries succeed cleanly even on emp
 });
 
 // Case 18
-test("18. Account in DELETING status blocks new subcollection writes and profile edits while allowing deletes", async () => {
-  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+test("18. Account in DELETING status blocks new subcollection writes and profile edits while allowing ordered cleanup delete", async () => {
+  const recentAuthTime = Math.floor(Date.now() / 1000);
+  const alice = testEnv.authenticatedContext(ALICE_UID, { auth_time: recentAuthTime }).firestore();
   const userRoot = alice.collection("users").doc(ALICE_UID);
 
   await assertSucceeds(userRoot.set(validProfile(ALICE_UID, safePastDate(10000))));
   await assertSucceeds(userRoot.collection("analyses").doc("a1").set(validAnalysis(safePastDate(10000))));
 
+  // Direct delete of ACTIVE /users/{uid} without DELETING + tombstone must fail
+  await assertFails(userRoot.delete());
+
   // Creating a user profile directly in DELETING status is blocked
-  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID, { auth_time: recentAuthTime }).firestore();
   await assertFails(
     bob.collection("users").doc(BOB_UID).set({
       ...validProfile(BOB_UID, safePastDate(10000)),
@@ -476,7 +480,7 @@ test("18. Account in DELETING status blocks new subcollection writes and profile
     })
   );
 
-  // Transition ACTIVE -> DELETING
+  // Transition ACTIVE -> DELETING with recent auth
   await assertSucceeds(
     userRoot.update({
       accountStatus: "DELETING",
@@ -498,8 +502,18 @@ test("18. Account in DELETING status blocks new subcollection writes and profile
     userRoot.collection("analyses").doc("a1").update({ saved: true, updatedAt: safePastDate(1000) })
   );
 
-  // Owner recursive delete across subcollections and user root still succeeds
+  // Delete without tombstone still fails even in DELETING
+  await assertFails(userRoot.delete());
+
+  // Owner recursive delete across subcollections, tombstone creation, and user root delete succeed
   await assertSucceeds(userRoot.collection("analyses").doc("a1").delete());
+  await assertSucceeds(
+    alice.collection("deletionTombstones").doc(ALICE_UID).set({
+      status: "DELETED",
+      schemaVersion: 1,
+      createdAt: safePastDate(1000),
+    })
+  );
   await assertSucceeds(userRoot.delete());
 });
 
@@ -893,4 +907,84 @@ test("29. Analysis toUpdateMap-style full update preserves immutable timestamps 
       .limit(100)
       .get()
   );
+});
+
+// Case 30
+test("30. Element-wise string list validation rejects invalid elements beyond index 0 and disallowed providers", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const userRoot = alice.collection("users").doc(ALICE_UID);
+  const ts = safePastDate(5000);
+
+  // Disallowed linkedProviders entry rejected
+  await assertFails(
+    userRoot.set({
+      ...validProfile(ALICE_UID, ts),
+      linkedProviders: ["google.com", "github.com"],
+    })
+  );
+
+  await assertSucceeds(userRoot.set(validProfile(ALICE_UID, ts)));
+
+  // Non-string element at index > 0 is rejected
+  await assertFails(
+    userRoot.collection("analyses").doc("bad_idx1").set({
+      ...validAnalysis(ts),
+      observedIndicators: ["Valid indicator", 999],
+    })
+  );
+
+  // Oversized list item at index > 0 is rejected
+  await assertFails(
+    userRoot.collection("analyses").doc("oversized_item").set({
+      ...validAnalysis(ts),
+      observedIndicators: ["Valid indicator", "A".repeat(401)],
+    })
+  );
+
+  // Valid multi-element list succeeds
+  await assertSucceeds(
+    userRoot.collection("analyses").doc("good_multi").set({
+      ...validAnalysis(ts),
+      observedIndicators: ["Indicator 1", "Indicator 2", "Indicator 3"],
+    })
+  );
+});
+
+// Case 31
+test("31. Stale auth_time (>300s) blocks DELETING transition and /users/{uid} deletion", async () => {
+  const staleAuthTime = Math.floor(Date.now() / 1000) - 600;
+  const recentAuthTime = Math.floor(Date.now() / 1000);
+
+  const staleAlice = testEnv.authenticatedContext(ALICE_UID, { auth_time: staleAuthTime }).firestore();
+  const recentAlice = testEnv.authenticatedContext(ALICE_UID, { auth_time: recentAuthTime }).firestore();
+  const ts = safePastDate(10000);
+
+  await assertSucceeds(recentAlice.collection("users").doc(ALICE_UID).set(validProfile(ALICE_UID, ts)));
+
+  // Stale session cannot set DELETING
+  await assertFails(
+    staleAlice.collection("users").doc(ALICE_UID).update({
+      accountStatus: "DELETING",
+      updatedAt: safePastDate(1000),
+    })
+  );
+
+  // Recent session transitions to DELETING and writes tombstone
+  await assertSucceeds(
+    recentAlice.collection("users").doc(ALICE_UID).update({
+      accountStatus: "DELETING",
+      updatedAt: safePastDate(1000),
+    })
+  );
+  await assertSucceeds(
+    recentAlice.collection("deletionTombstones").doc(ALICE_UID).set({
+      status: "DELETED",
+      schemaVersion: 1,
+      createdAt: safePastDate(500),
+    })
+  );
+
+  // Stale session still cannot delete /users/{uid}, whereas recent session succeeds
+  await assertFails(staleAlice.collection("users").doc(ALICE_UID).delete());
+  await assertSucceeds(recentAlice.collection("users").doc(ALICE_UID).delete());
 });

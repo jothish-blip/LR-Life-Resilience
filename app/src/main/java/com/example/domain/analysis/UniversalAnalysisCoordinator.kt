@@ -30,7 +30,7 @@ class UniversalAnalysisCoordinator(
     private val context: Context,
     private val repository: LrRepository? = null,
     private val geminiEngine: GeminiSafetyEngine,
-    private val urlContentInspector: UrlContentInspector? = UrlContentInspector(),
+    private val urlContentInspector: UrlContentInspector? = null,
     private val isAppCheckReady: suspend () -> Boolean = { AppCheckHelper.ensureValidAppCheckToken().isSuccess },
     private val isNetworkOnline: () -> Boolean = { ConnectivityHelper.isOnline(context) },
     private val canDispatchExternalAi: () -> Boolean = { true },
@@ -40,6 +40,8 @@ class UniversalAnalysisCoordinator(
     suspend fun runAnalysis(
         request: AnalysisInputRequest,
         prefs: UserPreferences,
+        sessionUid: String = "",
+        sessionGeneration: Long = 0L,
         onPreliminaryResult: ((AnalysisResult) -> Unit)? = null
     ): CoordinatedAnalysisOutcome {
         val totalStart = System.currentTimeMillis()
@@ -112,7 +114,8 @@ class UniversalAnalysisCoordinator(
         var aiMs = 0L
         var aiBanner: String? = null
 
-        val shouldInspectLiveUrl = detectedType == AnalysisType.URL &&
+        val shouldInspectLiveUrl = UrlContentInspector.LIVE_URL_INSPECTION_ENABLED &&
+            detectedType == AnalysisType.URL &&
             urlContentInspector != null &&
             !isOffline &&
             !prefs.localOnlyProcessing &&
@@ -129,9 +132,8 @@ class UniversalAnalysisCoordinator(
             detectedType != AnalysisType.APPLICATION_APK &&
             baseResult.assessment != AssessmentLevel.INSUFFICIENT_INFORMATION
 
-        // Run safe URL cue check concurrently with App Check token verification if both are relevant
         var enrichedBase = baseResult
-        if (shouldInspectLiveUrl) {
+        if (shouldInspectLiveUrl && urlContentInspector != null) {
             val urlStart = System.currentTimeMillis()
             val urlInspection = urlContentInspector.inspect(request.primaryInput)
             urlInspectionMs = (System.currentTimeMillis() - urlStart).coerceAtLeast(0L)
@@ -170,7 +172,9 @@ class UniversalAnalysisCoordinator(
                     val aiOutcome = geminiEngine.enrichAnalysis(
                         baseResult = enrichedBase,
                         sanitizedInputForAi = aiRedaction.sanitizedText,
-                        language = AppLanguage.fromCode(request.languageCode)
+                        language = AppLanguage.fromCode(request.languageCode),
+                        sessionUid = sessionUid,
+                        sessionGeneration = sessionGeneration
                     )
                     aiMs = (System.currentTimeMillis() - aiStart).coerceAtLeast(0L)
                     when (aiOutcome) {

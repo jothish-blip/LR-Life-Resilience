@@ -211,12 +211,14 @@ object FirebaseProvider {
     fun handleFirestoreError(error: Throwable, operation: OperationType, path: String) {
         if (error is CancellationException) throw error
         val uidState = runCatching { FirebaseAuth.getInstance().currentUser?.uid != null }.getOrDefault(false)
+        val safePath = path.replace(Regex("^users/[^/]+"), "users/<uid>")
+            .replace(Regex("/users/[^/]+"), "/users/<uid>")
         val code = when (error) {
             is FirebaseFirestoreException -> error.code.name
             is FirebaseNetworkException -> "NETWORK_UNAVAILABLE"
             else -> error.javaClass.simpleName
         }
-        Log.w(TAG, "Firestore $operation on $path failed (code=$code, signedIn=$uidState)")
+        Log.w(TAG, "Firestore $operation on $safePath failed (code=$code, signedIn=$uidState)")
     }
 
     fun toUserSafeErrorMessage(error: Throwable, fallback: String): String {

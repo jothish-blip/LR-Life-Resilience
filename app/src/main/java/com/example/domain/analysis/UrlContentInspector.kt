@@ -1,16 +1,9 @@
 package com.example.domain.analysis
 
-import com.example.core.security.InputSanitizer
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
-import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.URI
-import java.net.URL
 
 data class HttpFetchResponse(
     val statusCode: Int,
@@ -46,9 +39,12 @@ data class UrlInspectionResult(
  */
 class UrlContentInspector(
     private val hostResolver: (String) -> Array<InetAddress> = { InetAddress.getAllByName(it) },
-    private val fetcher: UrlHttpFetcher = DefaultUrlHttpFetcher
+    private val fetcher: UrlHttpFetcher = UrlHttpFetcher { _, _, _, _ ->
+        throw UnsupportedOperationException("Automatic live webpage inspection is disabled in this release.")
+    }
 ) {
     companion object {
+        const val LIVE_URL_INSPECTION_ENABLED = false
         const val MAX_REDIRECTS = 3
         const val MAX_BODY_BYTES = 128 * 1024
         const val DEFAULT_TIMEOUT_MS = 2_500L
@@ -78,8 +74,6 @@ class UrlContentInspector(
                 val b = addr.address
                 val b0 = b[0].toInt() and 0xFF
                 val b1 = b[1].toInt() and 0xFF
-                // 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10 (CGNAT), 127.0.0.0/8, 169.254.0.0/16,
-                // 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0+
                 if (b0 == 0 || b0 == 10 || b0 == 127 || b0 >= 224) return false
                 if (b0 == 100 && b1 in 64..127) return false
                 if (b0 == 169 && b1 == 254) return false
@@ -88,7 +82,6 @@ class UrlContentInspector(
                 if (b0 == 198 && (b1 == 18 || b1 == 19)) return false
             } else if (addr is Inet6Address) {
                 val b0 = addr.address[0].toInt() and 0xFF
-                // ULA fc00::/7 or link-local fe80::/10
                 if ((b0 and 0xFE) == 0xFC) return false
                 if (b0 == 0xFE && (addr.address[1].toInt() and 0xC0) == 0x80) return false
             }
@@ -130,181 +123,20 @@ class UrlContentInspector(
         }
     }
 
+    @Suppress("UNUSED_PARAMETER")
     suspend fun inspect(rawUrl: String, timeoutMs: Long = DEFAULT_TIMEOUT_MS): UrlInspectionResult {
-        val normalized = if (!rawUrl.contains("://")) "https://$rawUrl" else rawUrl.trim()
-        val initialHost = runCatching { URI(normalized).host?.lowercase() }.getOrNull().orEmpty()
-        if (initialHost.isBlank() || isReservedOrTestHost(initialHost)) {
+        if (!LIVE_URL_INSPECTION_ENABLED) {
+            val normalized = if (!rawUrl.contains("://")) "https://$rawUrl" else rawUrl.trim()
+            val (_, ssrfReason) = validateUrlTarget(normalized)
             return UrlInspectionResult(
                 inspected = false,
-                limitationNote = "Live webpage inspection skipped for reserved/non-routable host."
+                ssrfBlockedReason = ssrfReason,
+                limitationNote = "Automatic live webpage fetching is disabled in this release; deterministic URL heuristics were applied without visiting the link."
             )
         }
-
-        return withContext(Dispatchers.IO) {
-            withTimeoutOrNull(timeoutMs) {
-                var currentUrl = normalized
-                var redirects = 0
-                val cues = mutableListOf<String>()
-
-                while (redirects <= MAX_REDIRECTS) {
-                    val (validUri, blockReason) = validateUrlTarget(currentUrl)
-                    if (validUri == null) {
-                        return@withTimeoutOrNull UrlInspectionResult(
-                            inspected = false,
-                            finalUrl = currentUrl,
-                            observedCues = cues,
-                            ssrfBlockedReason = blockReason,
-                            limitationNote = blockReason ?: "Remote webpage inspection blocked by safety policy."
-                        )
-                    }
-
-                    val resp = try {
-                        fetcher.fetch(
-                            url = validUri.toASCIIString(),
-                            connectTimeoutMs = 1_500,
-                            readTimeoutMs = 2_000,
-                            maxBytes = MAX_BODY_BYTES
-                        )
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (e: Exception) {
-                        return@withTimeoutOrNull UrlInspectionResult(
-                            inspected = false,
-                            finalUrl = validUri.host,
-                            observedCues = cues,
-                            limitationNote = "Live webpage could not be reached (${e.javaClass.simpleName})."
-                        )
-                    }
-
-                    if (resp.statusCode in 300..399 && !resp.locationHeader.isNullOrBlank()) {
-                        redirects++
-                        val resolvedNext = runCatching {
-                            validUri.resolve(resp.locationHeader).toASCIIString()
-                        }.getOrNull()
-                        if (resolvedNext.isNullOrBlank()) {
-                            return@withTimeoutOrNull UrlInspectionResult(
-                                inspected = false,
-                                httpStatus = resp.statusCode,
-                                observedCues = cues,
-                                limitationNote = "Invalid redirect target encountered during safe inspection."
-                            )
-                        }
-                        val nextHost = runCatching { URI(resolvedNext).host }.getOrNull().orEmpty()
-                        if (nextHost.isNotBlank() && !nextHost.equals(validUri.host, ignoreCase = true)) {
-                            cues.add("Redirects to external domain: $nextHost")
-                        }
-                        currentUrl = resolvedNext
-                        continue
-                    }
-
-                    if (resp.statusCode !in 200..299) {
-                        return@withTimeoutOrNull UrlInspectionResult(
-                            inspected = false,
-                            finalUrl = validUri.host,
-                            httpStatus = resp.statusCode,
-                            observedCues = cues,
-                            limitationNote = "Server returned HTTP ${resp.statusCode}; webpage content was not analyzed."
-                        )
-                    }
-
-                    val ct = resp.contentType.orEmpty().lowercase()
-                    if (ct.isNotBlank() && !ct.contains("text/html") && !ct.contains("text/plain") && !ct.contains("xhtml")) {
-                        if (ct.contains("android.package-archive")) {
-                            cues.add("Server responded with an Android APK installer content type.")
-                        }
-                        return@withTimeoutOrNull UrlInspectionResult(
-                            inspected = false,
-                            finalUrl = validUri.host,
-                            httpStatus = resp.statusCode,
-                            observedCues = cues,
-                            limitationNote = "Non-HTML response ($ct) was not downloaded or executed."
-                        )
-                    }
-
-                    val html = resp.bodySnippet
-                    val title = extractHtmlTitle(html)
-                    if (!title.isNullOrBlank()) {
-                        cues.add("Page title observed: \"$title\"")
-                    }
-                    val lowerHtml = html.lowercase()
-                    if (lowerHtml.contains("<input") && (lowerHtml.contains("type=\"password\"") || lowerHtml.contains("type='password'"))) {
-                        cues.add("Page contains a password input field.")
-                    }
-                    if (lowerHtml.contains("<form") && listOf("otp", "mpin", "upi pin", "cvv", "aadhaar", "pan card").any { lowerHtml.contains(it) }) {
-                        cues.add("Page HTML asks for sensitive banking/OTP/identity inputs (KYC/credential cue).")
-                    }
-                    if (lowerHtml.contains(".apk\"") || lowerHtml.contains(".apk'")) {
-                        cues.add("Page links to a downloadable .apk package.")
-                    }
-
-                    return@withTimeoutOrNull UrlInspectionResult(
-                        inspected = true,
-                        finalUrl = validUri.host,
-                        httpStatus = resp.statusCode,
-                        pageTitle = title,
-                        observedCues = cues.distinct()
-                    )
-                }
-
-                UrlInspectionResult(
-                    inspected = false,
-                    observedCues = cues,
-                    limitationNote = "Stopped after $MAX_REDIRECTS redirects under safety limits."
-                )
-            } ?: UrlInspectionResult(
-                inspected = false,
-                limitationNote = "Safe live webpage inspection timed out within ${(timeoutMs / 1000.0)}s budget."
-            )
-        }
-    }
-
-    private fun extractHtmlTitle(html: String): String? {
-        val match = Regex("(?is)<title[^>]*>(.*?)</title>").find(html) ?: return null
-        val raw = match.groupValues.getOrNull(1).orEmpty()
-        return InputSanitizer.sanitizeInput(raw.replace(Regex("\\s+"), " "), 120).takeIf { it.isNotBlank() }
-    }
-}
-
-private object DefaultUrlHttpFetcher : UrlHttpFetcher {
-    override suspend fun fetch(
-        url: String,
-        connectTimeoutMs: Int,
-        readTimeoutMs: Int,
-        maxBytes: Int
-    ): HttpFetchResponse {
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            instanceFollowRedirects = false
-            requestMethod = "GET"
-            connectTimeout = connectTimeoutMs
-            readTimeout = readTimeoutMs
-            setRequestProperty("User-Agent", "LR-Safety-Inspector/1.0")
-            setRequestProperty("Accept", "text/html,text/plain;q=0.9")
-        }
-        return try {
-            val status = conn.responseCode
-            val contentType = conn.contentType
-            val location = conn.getHeaderField("Location")
-            val body = if (status in 200..299) {
-                val stream = conn.inputStream
-                val buf = ByteArray(maxBytes)
-                var total = 0
-                while (total < maxBytes) {
-                    val read = stream.read(buf, total, maxBytes - total)
-                    if (read <= 0) break
-                    total += read
-                }
-                String(buf, 0, total, Charsets.UTF_8)
-            } else {
-                ""
-            }
-            HttpFetchResponse(
-                statusCode = status,
-                contentType = contentType,
-                locationHeader = location,
-                bodySnippet = body
-            )
-        } finally {
-            conn.disconnect()
-        }
+        return UrlInspectionResult(
+            inspected = false,
+            limitationNote = "Live webpage inspection is disabled."
+        )
     }
 }

@@ -308,7 +308,7 @@ class Phase05CloseoutAndUiTest {
     }
 
     @Test
-    fun `ProfileScreen and AccountSecurityScreen surface non-blocking email verification actions when unverified`() {
+    fun `ProfileScreen and AccountSecurityScreen honor deferred email verification policy without blocking verification cards`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val strings = LocalizedStrings.get(AppLanguage.ENGLISH)
         val unverifiedUser = AuthUserSummary(
@@ -327,8 +327,6 @@ class Phase05CloseoutAndUiTest {
             profession = "Educator",
             onboardingCompleted = true
         )
-        var resendClicked = false
-        var checkClicked = false
 
         composeRule.setContent {
             val showSecurity = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
@@ -347,9 +345,7 @@ class Phase05CloseoutAndUiTest {
                         onOpenAccountSecurity = { showSecurity.value = true },
                         onSignOut = {},
                         onOpenDeleteAccount = {},
-                        onBack = {},
-                        onResendVerificationEmail = { resendClicked = true },
-                        onCheckEmailVerified = { checkClicked = true }
+                        onBack = {}
                     )
                 } else {
                     AccountSecurityScreen(
@@ -363,19 +359,14 @@ class Phase05CloseoutAndUiTest {
             }
         }
 
-        composeRule.onNodeWithTag("profile_verification_pending_card").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("profile_resend_verification_button").performClick()
-        composeRule.onNodeWithTag("profile_check_verified_button").performClick()
-        assertTrue(resendClicked)
-        assertTrue(checkClicked)
-
+        assertEquals(0, composeRule.onAllNodesWithTag("profile_verification_pending_card").fetchSemanticsNodes().size)
+        composeRule.onNodeWithText("Account: Active", substring = true).assertIsDisplayed()
         composeRule.onNodeWithTag("profile_language_dropdown").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("profile_security_row").performScrollTo().performClick()
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithTag("security_verification_pending_card").assertIsDisplayed()
-        composeRule.onNodeWithTag("security_resend_verification_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("security_check_verified_button").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("security_verification_pending_card").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("security_reauth_button").performScrollTo().assertIsDisplayed()
     }
 
     @Test

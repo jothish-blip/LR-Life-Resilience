@@ -25,6 +25,7 @@ class MainActivity : ComponentActivity() {
     private var sharedImageUriState by mutableStateOf<Uri?>(null)
     private var notificationDestinationState by mutableStateOf<String?>(null)
     private var notificationAnalysisIdState by mutableStateOf<String?>(null)
+    private var notificationUidState by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -46,9 +47,11 @@ class MainActivity : ComponentActivity() {
                 },
                 notificationDestinationFromIntent = notificationDestinationState,
                 notificationAnalysisIdFromIntent = notificationAnalysisIdState,
+                notificationUidFromIntent = notificationUidState,
                 onClearNotificationIntent = {
                     notificationDestinationState = null
                     notificationAnalysisIdState = null
+                    notificationUidState = null
                 }
             )
         }
@@ -66,6 +69,7 @@ class MainActivity : ComponentActivity() {
         if (!notifDest.isNullOrBlank()) {
             notificationDestinationState = notifDest
             notificationAnalysisIdState = intent.getStringExtra(LrNotificationHelper.EXTRA_NOTIFICATION_ANALYSIS_ID)
+            notificationUidState = intent.getStringExtra(LrNotificationHelper.EXTRA_NOTIFICATION_UID)
         }
         if (intent.action != Intent.ACTION_SEND) return
         val type = intent.type.orEmpty()

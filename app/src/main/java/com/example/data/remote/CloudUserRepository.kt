@@ -258,6 +258,18 @@ class CloudUserRepository(private val appContext: Context) {
 
     // ---- Cloud Preferences ----
 
+    suspend fun fetchPreferences(uid: String): Result<CloudUserPreferences?> {
+        return try {
+            val snap = prefsDoc(uid).get().awaitResult()
+            Result.success(CloudUserPreferences.fromSnapshot(snap))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirebaseProvider.handleFirestoreError(e, OperationType.READ, "users/$uid/preferences/main")
+            Result.failure(e)
+        }
+    }
+
     fun observePreferences(uid: String): Flow<CloudStreamState<CloudUserPreferences?>> =
         prefsDoc(uid).snapshots(MetadataChanges.INCLUDE)
             .map { snap ->

@@ -27,6 +27,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
 import org.json.JSONException
 import org.json.JSONObject
+import java.security.MessageDigest
 
 private const val TAG = "LrAiSafetyEngine"
 
@@ -69,7 +70,8 @@ fun interface GeminiModelGateway {
  */
 class GeminiSafetyEngine(
     private val customGateway: GeminiModelGateway? = null,
-    customProviders: List<AIAnalysisProvider>? = null
+    customProviders: List<AIAnalysisProvider>? = null,
+    private val canDispatchExternalAi: () -> Boolean = { true }
 ) {
 
     private val structuredSchema = Schema.obj(
@@ -265,7 +267,8 @@ class GeminiSafetyEngine(
         ResilientAiOrchestrator(
             providers = list,
             maxRequestsPerMinute = 20,
-            maxRetriesPerProvider = 1
+            maxRetriesPerProvider = 1,
+            canDispatchExternalAi = canDispatchExternalAi
         )
     }
 
@@ -274,8 +277,18 @@ class GeminiSafetyEngine(
     suspend fun enrichAnalysis(
         baseResult: AnalysisResult,
         sanitizedInputForAi: String,
-        language: AppLanguage
+        language: AppLanguage,
+        sessionUid: String = "",
+        sessionGeneration: Long = 0L
     ): AiEnrichmentOutcome {
+        if (!canDispatchExternalAi()) {
+            return AiEnrichmentOutcome.Fallback(
+                result = baseResult.withAiFallbackLimitation(
+                    "External AI consent was revoked or account session changed; showing local deterministic checks."
+                ),
+                errorReason = "AI consent revoked or session changed; local security checks applied."
+            )
+        }
         if (customGateway == null && !RemoteConfigHelper.snapshot.value.aiAssistedFeatureFlag) {
             return AiEnrichmentOutcome.Fallback(
                 result = baseResult.withAiFallbackLimitation(
@@ -307,19 +320,29 @@ class GeminiSafetyEngine(
             AppLanguage.TELUGU -> "Telugu (Telugu script, simple everyday wording)"
         }
 
+        val redactedIndicators = baseResult.observedIndicators.mapNotNull { rawInd ->
+            val masked = SensitiveDataRedactor.redactForPolicy(
+                input = rawInd,
+                policy = SanitizationPolicy.EXTERNAL_AI,
+                maskContactIdentifiers = true
+            ).sanitizedText
+            InputSanitizer.sanitizeInput(masked, 240).takeIf { it.isNotBlank() }
+        }
+
         val promptText = buildString {
             appendLine("Analyze the untrusted submission below for digital fraud, phishing, impersonation, or cybersecurity harm.")
             appendLine("Content type: ${baseResult.contentType.name}")
             appendLine("Local deterministic assessment so far: ${baseResult.assessment.name}")
-            if (baseResult.observedIndicators.isNotEmpty()) {
+            if (redactedIndicators.isNotEmpty()) {
                 appendLine("Local observed indicators:")
-                baseResult.observedIndicators.forEach { appendLine("- ${InputSanitizer.sanitizeInput(it, 240)}") }
+                redactedIndicators.forEach { appendLine("- $it") }
             }
             appendLine("Respond in $targetLanguageName for all descriptive fields.")
             appendLine(InputSanitizer.wrapUntrustedContent(enforcedRedaction.sanitizedText))
         }
 
-        val reqKey = "${baseResult.contentType.name}:${language.code}:${enforcedRedaction.sanitizedText.hashCode()}"
+        val inputDigest = sha256Hex(enforcedRedaction.sanitizedText)
+        val reqKey = "${sessionUid}:${sessionGeneration}:${baseResult.contentType.name}:${language.code}:$inputDigest"
         val request = AiProviderRequest(
             requestKey = reqKey,
             promptText = promptText,
@@ -455,5 +478,10 @@ class GeminiSafetyEngine(
             completionStatus = "PARTIAL_LOCAL_FALLBACK",
             limitations = (limitations + message).distinct()
         )
+    }
+
+    private fun sha256Hex(value: String): String {
+        val bytes = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+        return bytes.joinToString("") { "%02x".format(it) }
     }
 }

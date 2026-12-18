@@ -48,10 +48,67 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128;
     }
 
-    function isStringList(val, maxLen) {
+    function isRecentlyAuthenticated() {
+      return isSignedIn() &&
+        ('auth_time' in request.auth.token) &&
+        request.auth.token.auth_time is int &&
+        ((request.time.toMillis() / 1000) - request.auth.token.auth_time) <= 300;
+    }
+
+    function isStringList(val, maxLen, maxItemLen) {
       return val is list &&
         val.size() <= maxLen &&
-        (val.size() == 0 || val[0] is string);
+        (val.size() == 0 || (
+          (val[0] is string && val[0].size() <= maxItemLen) &&
+          (val.size() <= 1 || (
+            (val[1] is string && val[1].size() <= maxItemLen) &&
+            (val.size() <= 2 || (val[2] is string && val[2].size() <= maxItemLen)) &&
+            (val.size() <= 3 || (val[3] is string && val[3].size() <= maxItemLen)) &&
+            (val.size() <= 4 || (val[4] is string && val[4].size() <= maxItemLen)) &&
+            (val.size() <= 5 || (
+              (val[5] is string && val[5].size() <= maxItemLen) &&
+              (val.size() <= 6 || (val[6] is string && val[6].size() <= maxItemLen)) &&
+              (val.size() <= 7 || (val[7] is string && val[7].size() <= maxItemLen)) &&
+              (val.size() <= 8 || (val[8] is string && val[8].size() <= maxItemLen)) &&
+              (val.size() <= 9 || (val[9] is string && val[9].size() <= maxItemLen)) &&
+              (val.size() <= 10 || (
+                (val[10] is string && val[10].size() <= maxItemLen) &&
+                (val.size() <= 11 || (val[11] is string && val[11].size() <= maxItemLen)) &&
+                (val.size() <= 12 || (val[12] is string && val[12].size() <= maxItemLen)) &&
+                (val.size() <= 13 || (val[13] is string && val[13].size() <= maxItemLen)) &&
+                (val.size() <= 14 || (val[14] is string && val[14].size() <= maxItemLen)) &&
+                (val.size() <= 15 || (
+                  (val[15] is string && val[15].size() <= maxItemLen) &&
+                  (val.size() <= 16 || (val[16] is string && val[16].size() <= maxItemLen)) &&
+                  (val.size() <= 17 || (val[17] is string && val[17].size() <= maxItemLen)) &&
+                  (val.size() <= 18 || (val[18] is string && val[18].size() <= maxItemLen)) &&
+                  (val.size() <= 19 || (val[19] is string && val[19].size() <= maxItemLen)) &&
+                  (val.size() <= 20 || (
+                    (val[20] is string && val[20].size() <= maxItemLen) &&
+                    (val.size() <= 21 || (val[21] is string && val[21].size() <= maxItemLen)) &&
+                    (val.size() <= 22 || (val[22] is string && val[22].size() <= maxItemLen)) &&
+                    (val.size() <= 23 || (val[23] is string && val[23].size() <= maxItemLen)) &&
+                    (val.size() <= 24 || (val[24] is string && val[24].size() <= maxItemLen))
+                  ))
+                ))
+              ))
+            ))
+          ))
+        ));
+    }
+
+    function isValidProviderEntry(val) {
+      return val in ['google.com', 'password', 'phone'];
+    }
+
+    function isValidProviderList(val) {
+      return val is list &&
+        val.size() <= 5 &&
+        (val.size() <= 0 || isValidProviderEntry(val[0])) &&
+        (val.size() <= 1 || isValidProviderEntry(val[1])) &&
+        (val.size() <= 2 || isValidProviderEntry(val[2])) &&
+        (val.size() <= 3 || isValidProviderEntry(val[3])) &&
+        (val.size() <= 4 || isValidProviderEntry(val[4]));
     }
 
     function isValidUserProfile(data, uid) {
@@ -84,7 +141,7 @@ service cloud.firestore {
       isOptionalString(data, 'discoverySource', 80) &&
       isOptionalString(data, 'photoStoragePath', 256) &&
       isOptionalString(data, 'photoDownloadUrl', 512) &&
-      (!('linkedProviders' in data) || isStringList(data.linkedProviders, 5)) &&
+      (!('linkedProviders' in data) || isValidProviderList(data.linkedProviders)) &&
       data.onboardingCompleted is bool &&
       data.privacyAcknowledged is bool &&
       data.aiConsentGranted is bool &&
@@ -152,16 +209,16 @@ service cloud.firestore {
         'HIGH_RISK', 'POTENTIAL_RISK', 'NO_OBVIOUS_RISK',
         'INSUFFICIENT_INFORMATION', 'ANALYSIS_UNAVAILABLE'
       ] &&
-      isStringList(data.threatCategories, 12) &&
+      isStringList(data.threatCategories, 12, 120) &&
       data.summary is string && data.summary.size() <= 800 &&
       data.whyItMatters is string && data.whyItMatters.size() <= 600 &&
-      isStringList(data.observedIndicators, 25) &&
-      isStringList(data.inferredIndicators, 25) &&
-      isStringList(data.recommendedActions, 25) &&
-      isStringList(data.verificationSteps, 25) &&
-      isStringList(data.limitations, 25) &&
-      isStringList(data.evidenceSources, 20) &&
-      isStringList(data.extractedArtifacts, 25) &&
+      isStringList(data.observedIndicators, 25, 400) &&
+      isStringList(data.inferredIndicators, 25, 400) &&
+      isStringList(data.recommendedActions, 25, 400) &&
+      isStringList(data.verificationSteps, 25, 400) &&
+      isStringList(data.limitations, 25, 400) &&
+      isStringList(data.evidenceSources, 20, 200) &&
+      isStringList(data.extractedArtifacts, 25, 400) &&
       data.technicalDetails is string && data.technicalDetails.size() <= 1600 &&
       data.processingMode in [
         'LOCAL_ONLY', 'LOCAL_OFFLINE', 'HYBRID_LOCAL_AND_AI', 'LOCAL_FALLBACK_AI_ERROR'
@@ -271,8 +328,13 @@ service cloud.firestore {
         resource.data.accountStatus != 'DELETING' &&
         isValidUserProfile(request.resource.data, uid) &&
         request.resource.data.uid == resource.data.uid &&
-        request.resource.data.createdAt == resource.data.createdAt;
-      allow delete: if isOwnerVerified(uid) && isValidId(uid);
+        request.resource.data.createdAt == resource.data.createdAt &&
+        (request.resource.data.accountStatus != 'DELETING' || isRecentlyAuthenticated());
+      allow delete: if isOwnerVerified(uid) &&
+        isValidId(uid) &&
+        resource.data.accountStatus == 'DELETING' &&
+        exists(/databases/$(database)/documents/deletionTombstones/$(uid)) &&
+        isRecentlyAuthenticated();
 
       match /preferences/{prefId} {
         allow get, list: if isOwnerVerified(uid);

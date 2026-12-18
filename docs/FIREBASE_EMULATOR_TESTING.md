@@ -15,7 +15,7 @@ LR validates Firestore backend rules locally without cloud writes or billing usi
 
 ---
 
-## 2. Running the 28-Case Security Rules Suite (`/firestore.test.js`)
+## 2. Running the 31-Case Security Rules Suite (`/firestore.test.js`)
 
 Start the Firestore emulator once (detached) if not already listening on `127.0.0.1:8085`:
 
@@ -32,7 +32,7 @@ FIRESTORE_EMULATOR_HOST="127.0.0.1:8085" node --test firestore.test.js
 
 ---
 
-## 3. Coverage Matrix (All 28 Scenarios Passing)
+## 3. Coverage Matrix (All 31 Scenarios Passing)
 
 1. Unauthenticated reads rejected across `users/{uid}`, `/users`, subcollections, and unknown paths.
 2. Unauthenticated writes rejected across `users/{uid}` and subcollections.
@@ -40,7 +40,7 @@ FIRESTORE_EMULATOR_HOST="127.0.0.1:8085" node --test firestore.test.js
 4. Authenticated owner `/users` root listing rejected (anti-enumeration).
 5. Cross-user (`Bob`) read denial on `Alice`'s profile, analyses, and preferences.
 6. Cross-user (`Bob`) write, update, and delete denial across `Alice`'s profile and subcollections.
-7. Password-provider user with `email_verified: false` denied on protected reads and writes.
+7. Password-provider user with `email_verified: false` is permitted on own profile under temporary deferred-verification parity (`isOwner`) while blocked from cross-user access; `isOwnerVerified` helper remains defined for production swap.
 8. Password-provider user with `email_verified: true` succeeds on own profile and subcollections.
 9. Owner `analyses` create, partial update (`saved`), `createdAt` immutability, `@DocumentId` `id` rejection, and delete.
 10. Profile rejects forged `uid` on create and rejects mutating immutable `uid` / `createdAt` on update.
@@ -62,3 +62,6 @@ FIRESTORE_EMULATOR_HOST="127.0.0.1:8085" node --test firestore.test.js
 26. Partial updates across `users/{uid}`, `preferences/main`, `reports`, and `notifications` enforce immutability (only `read` mutable on notifications; invalid report status, >1200 summary, and `createdAt` changes rejected).
 27. Kotlin-mirrored saved-only `analyses` query (`where("saved", "==", true).orderBy("analysisTimestamp", "desc").limit(50)`) succeeds for owner, fails cross-user, rejects immutable `analysisTimestamp` mutation, invalid enums, and non-string list entries.
 28. Atomic consent + preference + profile `WriteBatch` update succeeds and oversized document IDs (`> 128` chars) fail `isValidId`.
+29. Analysis `toUpdateMap`-style full update preserves immutable timestamps and retention prune query succeeds.
+30. Element-wise string list validation rejects invalid elements beyond index 0 and disallowed `linkedProviders`.
+31. Stale `auth_time` (`> 300s`) blocks `DELETING` transition and tombstone-ordered `/users/{uid}` deletion (direct delete without tombstone blocked).
