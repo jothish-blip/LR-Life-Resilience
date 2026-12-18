@@ -35,8 +35,9 @@
 
 ## 3. Verification Summary
 
-- **Firestore Emulator Rules (`firestore.test.js`)**: `FIRESTORE_EMULATOR_HOST="127.0.0.1:8085" node --test firestore.test.js` — **28/28 tests passed, 0 failed**.
-- **Android Automated Suite (`./gradlew :app:testDebugUnitTest --console=plain`)**: **72/72 tests passed, 0 failed, 0 errors, 0 skipped** (including 9 new unit + Robolectric Compose UI tests in `Phase04CloudSyncTest.kt`).
-- **Debug APK Build (`compile_applet` / `:app:assembleDebug`)**: **Build succeeded**.
-- **Android Lint (`lint_applet` / `:app:lintDebug`)**: **BUILD SUCCESSFUL (0 errors)**.
-- **Code-to-Rules Parity Scan (`app/src/main/`)**: **0** occurrences of `signInAnonymously`, default-DB `FirebaseFirestore.getInstance()` / `Firebase.firestore`, or `PersistentCacheSettings` usage.
+- **Live Rules Deployment (`fax.DeployRules`)**: **Succeeded**.
+- **Phase 04 Closeout Addendum (completed in `LR-P05`)**:
+  - `FirebaseProvider.terminateAndClearFirestoreCache` now fails closed on termination/cleanup timeouts (`executeTerminateAndClear`) and uses a direct `Task` executor in `awaitResult()` to avoid main-looper deadlocks.
+  - All 8 real-time listeners classify `SYNCING`, `OFFLINE_MEMORY_ONLY`, `SYNCED`, and error states via `CloudSyncMetadataResolver.resolveSnapshotBanner(...)` and `toStreamError(...)`.
+  - Separated `CloudAnalysisRecord.toCreateMap` vs `toUpdateMap` (`updatedAt` only) + `createAnalysis`/`updateAnalysis`/`saveAnalysis` so immutable `createdAt`/`analysisTimestamp` are preserved on updates, and rewrote `pruneExpiredAnalyses` with paginated `Source.SERVER` batches (`PAGE_SIZE = 100`) preserving `saved == true`.
+  - Latest combined verification: **81/81 Android unit/Robolectric/Compose UI tests**, **29/29 Firestore emulator rules tests**, **BUILD SUCCESSFUL**, and **0 Lint errors**.

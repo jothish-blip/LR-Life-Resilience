@@ -105,8 +105,9 @@ object FirebaseProvider {
     }
 
     /**
-     * Synchronously terminates the active Firestore client and clears its cache/singleton handle
+     * Synchronously terminates the active Firestore client and clears its memory cache/singleton handle
      * so no residual documents or listeners survive an account sign-out or account switch (LR-SEC-006).
+     * Explicitly reports termination timeouts and cache-clearing failures.
      */
     suspend fun terminateAndClearFirestoreCache(context: Context): Result<Unit> {
         val db = synchronized(this) {
@@ -115,12 +116,39 @@ object FirebaseProvider {
             configuredDatabaseId = null
             current
         } ?: return Result.success(Unit)
+        return executeTerminateAndClear(
+            terminateBlock = { db.terminate().awaitResult() },
+            clearBlock = { db.clearPersistence().awaitResult() }
+        )
+    }
+
+    internal suspend fun executeTerminateAndClear(
+        terminateBlock: suspend () -> Unit,
+        clearBlock: suspend () -> Unit,
+        timeoutMs: Long = 2_000L
+    ): Result<Unit> {
         return try {
-            withTimeoutOrNull(2_000L) {
-                db.terminate().awaitResult()
+            val terminated = withTimeoutOrNull(timeoutMs) {
+                terminateBlock()
+                true
+            } ?: false
+            if (!terminated) {
+                val timeoutErr = java.util.concurrent.TimeoutException(
+                    "Timed out terminating active Firestore client."
+                )
+                Log.w(TAG, "Firestore terminate timed out after ${timeoutMs}ms.")
+                return Result.failure(timeoutErr)
             }
-            withTimeoutOrNull(2_000L) {
-                runCatching { db.clearPersistence().awaitResult() }
+            val cleared = withTimeoutOrNull(timeoutMs) {
+                clearBlock()
+                true
+            } ?: false
+            if (!cleared) {
+                val timeoutErr = java.util.concurrent.TimeoutException(
+                    "Timed out clearing Firestore cache."
+                )
+                Log.w(TAG, "Firestore clearPersistence timed out after ${timeoutMs}ms.")
+                return Result.failure(timeoutErr)
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -283,14 +311,25 @@ object FirebaseProvider {
     }
 }
 
+private val directTaskExecutor = java.util.concurrent.Executor { runnable -> runnable.run() }
+
 suspend fun <T> Task<T>.awaitResult(): T = suspendCancellableCoroutine { cont ->
-    addOnSuccessListener { result ->
-        if (cont.isActive) cont.resume(result)
+    if (isComplete) {
+        val e = exception
+        when {
+            e != null -> if (cont.isActive) cont.resumeWithException(e)
+            isCanceled -> if (cont.isActive) cont.cancel(CancellationException("Firebase task was cancelled."))
+            else -> if (cont.isActive) @Suppress("UNCHECKED_CAST") cont.resume(result as T)
+        }
+        return@suspendCancellableCoroutine
     }
-    addOnFailureListener { exc ->
-        if (cont.isActive) cont.resumeWithException(exc)
-    }
-    addOnCanceledListener {
-        if (cont.isActive) cont.cancel(CancellationException("Firebase task was cancelled."))
+    addOnCompleteListener(directTaskExecutor) { task ->
+        if (!cont.isActive) return@addOnCompleteListener
+        val e = task.exception
+        when {
+            e != null -> cont.resumeWithException(e)
+            task.isCanceled -> cont.cancel(CancellationException("Firebase task was cancelled."))
+            else -> @Suppress("UNCHECKED_CAST") cont.resume(task.result as T)
+        }
     }
 }

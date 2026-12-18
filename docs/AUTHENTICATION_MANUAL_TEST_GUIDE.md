@@ -1,6 +1,6 @@
 # Authentication Manual Test Guide — LR (Life & Resilience)
 
-This checklist covers the owner-executed **Firebase Console checks** and **interactive device / Streaming Emulator tests** that complement the 63 automated Android tests and 22 Firestore emulator rules tests.
+This checklist covers the owner-executed **Firebase Console checks** and **interactive device / Streaming Emulator tests** that complement the 81 automated Android tests and 29 Firestore emulator rules tests.
 
 ---
 
@@ -21,12 +21,12 @@ This checklist covers the owner-executed **Firebase Console checks** and **inter
 
 ## 2. Interactive Test Scenarios
 
-### Scenario A — Email & Password Registration, Verification & Login
-1. Launch LR cleanly (`Welcome` screen).
-2. Tap **Continue with Email & Password** and switch to **Create Account**.
-3. Verify validation: enter mismatched **Password** and **Confirm Password** -> confirm inline error prevents submission; enter valid matching credentials.
-4. Confirm LR lands on **Verify Your Email** (`AwaitingEmailVerification`), sends a verification email, and blocks access to onboarding/home until verified.
-5. Open the verification link from your inbox, tap **I Verified My Email**, and confirm transition into **Personalized Onboarding Step 1**.
+### Scenario A — Email & Password Registration, Temporary Dev Policy, Verification & Login
+1. Launch LR cleanly (`Welcome` screen), verify the single compact **Language** dropdown (`EN` / `TE` / `HI`), and tap **Continue with Email & Password**.
+2. Switch to **Create Account**: verify mismatched **Password** and **Confirm Password** are rejected inline; enter valid matching credentials and submit.
+3. Verify temporary dev/testing flow (`AuthVerificationPolicy.REQUIRE_EMAIL_VERIFICATION_FOR_ACCESS = false`): LR sends a real verification email (or reports an honest dispatch notice if throttled), transitions directly into **Personalized Onboarding Step 1**, and preserves genuine `emailVerified = false` status.
+4. After onboarding, inspect **Profile** and **Account Security**: confirm the non-blocking **"Verify Your Email"** card appears with working **Resend verification** and **Check status** controls, and confirm tapping the Inbox bell icon on Home opens **Notifications** (`LrNotificationsSheet`).
+5. Before production release, set `AuthVerificationPolicy.REQUIRE_EMAIL_VERIFICATION_FOR_ACCESS = true` in `AuthModels.kt` and switch `/firestore.rules` back to `isOwnerVerified(uid)`.
 
 ### Scenario B — Account Recovery Flow
 1. On **Email & Password**, tap **Forgot Password / Account Recovery**.

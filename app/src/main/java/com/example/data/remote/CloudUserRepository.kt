@@ -1,6 +1,7 @@
 package com.example.data.remote
 
 import android.content.Context
+import com.example.core.common.ConnectivityHelper
 import com.example.core.firebase.FirebaseProvider
 import com.example.core.firebase.OperationType
 import com.example.core.firebase.awaitResult
@@ -12,6 +13,7 @@ import com.example.data.model.CloudAnalysisRecord
 import com.example.data.model.CloudConsentRecord
 import com.example.data.model.CloudIncidentReport
 import com.example.data.model.CloudNotificationRecord
+import com.example.data.model.CloudSyncMetadataResolver
 import com.example.data.model.CloudSyncStatusBanner
 import com.example.data.model.CloudTrustedContact
 import com.example.data.model.CloudUserPreferences
@@ -147,27 +149,48 @@ class CloudUserRepository(private val appContext: Context) {
         }
     }
 
+    private fun snapshotBanner(hasPendingWrites: Boolean, isFromCache: Boolean): CloudSyncStatusBanner =
+        CloudSyncMetadataResolver.resolveSnapshotBanner(
+            hasPendingWrites = hasPendingWrites,
+            isFromCache = isFromCache,
+            isOnline = ConnectivityHelper.isOnline(appContext)
+        )
+
+    private fun toStreamError(
+        error: Throwable,
+        operation: OperationType,
+        path: String,
+        fallback: String
+    ): CloudStreamState.Error {
+        if (error is CancellationException) throw error
+        val fsErr = extractFirestoreException(error)
+        FirebaseProvider.handleFirestoreError(error, operation, path)
+        val isDenied = fsErr?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+        val banner = when {
+            isDenied -> CloudSyncStatusBanner.PERMISSION_DENIED
+            fsErr?.code == FirebaseFirestoreException.Code.UNAUTHENTICATED -> CloudSyncStatusBanner.SESSION_EXPIRED
+            fsErr?.code == FirebaseFirestoreException.Code.UNAVAILABLE ||
+                fsErr?.code == FirebaseFirestoreException.Code.DEADLINE_EXCEEDED ||
+                error is com.google.firebase.FirebaseNetworkException ||
+                error.cause is com.google.firebase.FirebaseNetworkException -> CloudSyncStatusBanner.OFFLINE_MEMORY_ONLY
+            else -> CloudSyncStatusBanner.ERROR
+        }
+        return CloudStreamState.Error(
+            message = FirebaseProvider.toUserSafeErrorMessage(error, fallback),
+            isPermissionDenied = isDenied,
+            syncBanner = banner
+        )
+    }
+
     fun observeUserProfile(uid: String): Flow<CloudStreamState<CloudUserProfile?>> =
         userDoc(uid).snapshots(MetadataChanges.INCLUDE)
             .map { snap ->
                 val profile = CloudUserProfile.fromSnapshot(snap)
-                val banner = if (snap.metadata.hasPendingWrites() || snap.metadata.isFromCache) {
-                    CloudSyncStatusBanner.OFFLINE_MEMORY_ONLY
-                } else {
-                    CloudSyncStatusBanner.SYNCED
-                }
+                val banner = snapshotBanner(snap.metadata.hasPendingWrites(), snap.metadata.isFromCache)
                 CloudStreamState.Ready(profile, banner) as CloudStreamState<CloudUserProfile?>
             }
             .catch { error ->
-                if (error is CancellationException) throw error
-                val fsErr = extractFirestoreException(error)
-                FirebaseProvider.handleFirestoreError(error, OperationType.READ, "users/$uid")
-                emit(
-                    CloudStreamState.Error(
-                        message = FirebaseProvider.toUserSafeErrorMessage(error, "Unable to load profile."),
-                        isPermissionDenied = fsErr?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
-                    )
-                )
+                emit(toStreamError(error, OperationType.READ, "users/$uid", "Unable to load profile."))
             }
 
     /**
@@ -237,16 +260,11 @@ class CloudUserRepository(private val appContext: Context) {
     fun observePreferences(uid: String): Flow<CloudStreamState<CloudUserPreferences?>> =
         prefsDoc(uid).snapshots(MetadataChanges.INCLUDE)
             .map { snap ->
-                CloudStreamState.Ready(CloudUserPreferences.fromSnapshot(snap)) as CloudStreamState<CloudUserPreferences?>
+                val banner = snapshotBanner(snap.metadata.hasPendingWrites(), snap.metadata.isFromCache)
+                CloudStreamState.Ready(CloudUserPreferences.fromSnapshot(snap), banner) as CloudStreamState<CloudUserPreferences?>
             }
             .catch { error ->
-                if (error is CancellationException) throw error
-                FirebaseProvider.handleFirestoreError(error, OperationType.READ, "users/$uid/preferences/main")
-                emit(
-                    CloudStreamState.Error(
-                        FirebaseProvider.toUserSafeErrorMessage(error, "Unable to load cloud preferences.")
-                    )
-                )
+                emit(toStreamError(error, OperationType.READ, "users/$uid/preferences/main", "Unable to load cloud preferences."))
             }
 
     suspend fun savePreferences(uid: String, prefs: CloudUserPreferences): Result<Unit> {
@@ -339,11 +357,10 @@ class CloudUserRepository(private val appContext: Context) {
                 val list = querySnap.documents.mapNotNull { doc ->
                     CloudAnalysisRecord.fromSnapshot(doc)?.toDomain(isPendingSync = doc.metadata.hasPendingWrites())
                 }
-                val banner = if (querySnap.metadata.hasPendingWrites()) {
-                    CloudSyncStatusBanner.OFFLINE_MEMORY_ONLY
-                } else {
-                    CloudSyncStatusBanner.SYNCED
-                }
+                val banner = snapshotBanner(
+                    hasPendingWrites = querySnap.metadata.hasPendingWrites(),
+                    isFromCache = querySnap.metadata.isFromCache
+                )
                 CloudStreamState.Ready(
                     data = list,
                     syncBanner = banner,
@@ -351,21 +368,7 @@ class CloudUserRepository(private val appContext: Context) {
                 ) as CloudStreamState<List<AnalysisResult>>
             }
             .catch { error ->
-                if (error is CancellationException) throw error
-                val fsErr = extractFirestoreException(error)
-                FirebaseProvider.handleFirestoreError(error, OperationType.LIST, "users/$uid/analyses")
-                val isDenied = fsErr?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
-                emit(
-                    CloudStreamState.Error(
-                        message = FirebaseProvider.toUserSafeErrorMessage(error, "Unable to sync analysis history."),
-                        isPermissionDenied = isDenied,
-                        syncBanner = if (isDenied) {
-                            CloudSyncStatusBanner.PERMISSION_DENIED
-                        } else {
-                            CloudSyncStatusBanner.ERROR
-                        }
-                    )
-                )
+                emit(toStreamError(error, OperationType.LIST, "users/$uid/analyses", "Unable to sync analysis history."))
             }
     }
 
@@ -413,10 +416,49 @@ class CloudUserRepository(private val appContext: Context) {
         }
     }
 
-    suspend fun saveAnalysis(uid: String, result: AnalysisResult): Result<Unit> {
+    suspend fun createAnalysis(uid: String, result: AnalysisResult): Result<Unit> {
         return try {
             val docId = result.analysisId.ifBlank { UUID.randomUUID().toString() }
             analysesCol(uid).document(docId).set(CloudAnalysisRecord.toCreateMap(result)).awaitResult()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirebaseProvider.handleFirestoreError(e, OperationType.WRITE, "users/$uid/analyses/${result.analysisId}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateAnalysis(uid: String, result: AnalysisResult): Result<Unit> {
+        val docId = result.analysisId.takeIf { it.isNotBlank() }
+            ?: return Result.failure(IllegalArgumentException("analysisId is required to update analysis."))
+        return try {
+            analysesCol(uid).document(docId).update(CloudAnalysisRecord.toUpdateMap(result)).awaitResult()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirebaseProvider.handleFirestoreError(e, OperationType.WRITE, "users/$uid/analyses/$docId")
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Separates initial creation from subsequent updates so immutable fields (`createdAt`,
+     * `analysisTimestamp`) and document IDs are never overwritten when saving the same analysisId again.
+     */
+    suspend fun saveAnalysis(uid: String, result: AnalysisResult): Result<Unit> {
+        if (result.analysisId.isBlank()) {
+            return createAnalysis(uid, result)
+        }
+        return try {
+            val docRef = analysesCol(uid).document(result.analysisId)
+            val existingSnap = docRef.get(Source.SERVER).awaitResult()
+            if (existingSnap.exists()) {
+                docRef.update(CloudAnalysisRecord.toUpdateMap(result)).awaitResult()
+            } else {
+                docRef.set(CloudAnalysisRecord.toCreateMap(result)).awaitResult()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -475,17 +517,35 @@ class CloudUserRepository(private val appContext: Context) {
     suspend fun clearAllAnalyses(uid: String): Result<Unit> =
         deleteEntireCollection(analysesCol(uid), "users/$uid/analyses")
 
-    suspend fun pruneExpiredAnalyses(uid: String, retentionDays: Int): Result<Unit> {
-        if (retentionDays <= 0) return Result.success(Unit)
+    suspend fun pruneExpiredAnalyses(
+        uid: String,
+        retentionDays: Int,
+        batchSize: Long = 100L,
+        maxBatches: Int = 20
+    ): Result<Int> {
+        if (retentionDays <= 0) return Result.success(0)
         val cutoff = System.currentTimeMillis() - retentionDays * 86_400_000L
         return try {
-            val expired = analysesCol(uid)
-                .whereLessThan("analysisTimestamp", cutoff)
-                .limit(100L)
-                .get()
-                .awaitResult()
-            val ids = expired.documents.map { it.id }
-            deleteAnalyses(uid, ids)
+            var totalDeleted = 0
+            var batches = 0
+            val boundedBatch = batchSize.coerceIn(1L, 400L)
+            while (batches < maxBatches) {
+                val expired = analysesCol(uid)
+                    .whereEqualTo("saved", false)
+                    .whereLessThan("analysisTimestamp", cutoff)
+                    .orderBy("analysisTimestamp", Query.Direction.DESCENDING)
+                    .limit(boundedBatch)
+                    .get(Source.SERVER)
+                    .awaitResult()
+                if (expired.isEmpty) break
+                val batch = db.batch()
+                expired.documents.forEach { batch.delete(it.reference) }
+                batch.commit().awaitResult()
+                totalDeleted += expired.size()
+                batches++
+                if (expired.size() < boundedBatch) break
+            }
+            Result.success(totalDeleted)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -503,16 +563,11 @@ class CloudUserRepository(private val appContext: Context) {
             .snapshots(MetadataChanges.INCLUDE)
             .map { querySnap ->
                 val list = querySnap.documents.mapNotNull { CloudTrustedContact.fromSnapshot(it)?.toDomain() }
-                CloudStreamState.Ready(list) as CloudStreamState<List<TrustedContact>>
+                val banner = snapshotBanner(querySnap.metadata.hasPendingWrites(), querySnap.metadata.isFromCache)
+                CloudStreamState.Ready(list, banner) as CloudStreamState<List<TrustedContact>>
             }
             .catch { error ->
-                if (error is CancellationException) throw error
-                FirebaseProvider.handleFirestoreError(error, OperationType.LIST, "users/$uid/trustedContacts")
-                emit(
-                    CloudStreamState.Error(
-                        FirebaseProvider.toUserSafeErrorMessage(error, "Unable to sync trusted contacts.")
-                    )
-                )
+                emit(toStreamError(error, OperationType.LIST, "users/$uid/trustedContacts", "Unable to sync trusted contacts."))
             }
 
     suspend fun upsertTrustedContact(uid: String, contact: TrustedContact): Result<Unit> {
@@ -566,16 +621,11 @@ class CloudUserRepository(private val appContext: Context) {
                         put("$cid:$iid", checked)
                     }
                 }
-                CloudStreamState.Ready(result) as CloudStreamState<Map<String, Boolean>>
+                val banner = snapshotBanner(snap.metadata.hasPendingWrites(), snap.metadata.isFromCache)
+                CloudStreamState.Ready(result, banner) as CloudStreamState<Map<String, Boolean>>
             }
             .catch { error ->
-                if (error is CancellationException) throw error
-                FirebaseProvider.handleFirestoreError(error, OperationType.LIST, "users/$uid/safetyChecklists")
-                emit(
-                    CloudStreamState.Error(
-                        FirebaseProvider.toUserSafeErrorMessage(error, "Unable to sync safety checklists.")
-                    )
-                )
+                emit(toStreamError(error, OperationType.LIST, "users/$uid/safetyChecklists", "Unable to sync safety checklists."))
             }
 
     suspend fun setChecklistItem(uid: String, checklistId: String, itemId: String, checked: Boolean): Result<Unit> {
@@ -608,16 +658,11 @@ class CloudUserRepository(private val appContext: Context) {
             .snapshots(MetadataChanges.INCLUDE)
             .map { snap ->
                 val list = snap.documents.mapNotNull { CloudConsentRecord.fromSnapshot(it)?.toDomain() }
-                CloudStreamState.Ready(list) as CloudStreamState<List<ConsentRecord>>
+                val banner = snapshotBanner(snap.metadata.hasPendingWrites(), snap.metadata.isFromCache)
+                CloudStreamState.Ready(list, banner) as CloudStreamState<List<ConsentRecord>>
             }
             .catch { error ->
-                if (error is CancellationException) throw error
-                FirebaseProvider.handleFirestoreError(error, OperationType.LIST, "users/$uid/consents")
-                emit(
-                    CloudStreamState.Error(
-                        FirebaseProvider.toUserSafeErrorMessage(error, "Unable to load consent log.")
-                    )
-                )
+                emit(toStreamError(error, OperationType.LIST, "users/$uid/consents", "Unable to load consent log."))
             }
 
     suspend fun recordConsent(
@@ -655,12 +700,11 @@ class CloudUserRepository(private val appContext: Context) {
             .limit(limit)
             .snapshots(MetadataChanges.INCLUDE)
             .map { snap ->
-                CloudStreamState.Ready(snap.documents.mapNotNull { CloudIncidentReport.fromSnapshot(it) }) as CloudStreamState<List<CloudIncidentReport>>
+                val banner = snapshotBanner(snap.metadata.hasPendingWrites(), snap.metadata.isFromCache)
+                CloudStreamState.Ready(snap.documents.mapNotNull { CloudIncidentReport.fromSnapshot(it) }, banner) as CloudStreamState<List<CloudIncidentReport>>
             }
             .catch { error ->
-                if (error is CancellationException) throw error
-                FirebaseProvider.handleFirestoreError(error, OperationType.LIST, "users/$uid/reports")
-                emit(CloudStreamState.Error(FirebaseProvider.toUserSafeErrorMessage(error, "Unable to load reports.")))
+                emit(toStreamError(error, OperationType.LIST, "users/$uid/reports", "Unable to load reports."))
             }
 
     suspend fun saveReportDraft(
@@ -711,12 +755,11 @@ class CloudUserRepository(private val appContext: Context) {
             .limit(30)
             .snapshots(MetadataChanges.INCLUDE)
             .map { snap ->
-                CloudStreamState.Ready(snap.documents.mapNotNull { CloudNotificationRecord.fromSnapshot(it) }) as CloudStreamState<List<CloudNotificationRecord>>
+                val banner = snapshotBanner(snap.metadata.hasPendingWrites(), snap.metadata.isFromCache)
+                CloudStreamState.Ready(snap.documents.mapNotNull { CloudNotificationRecord.fromSnapshot(it) }, banner) as CloudStreamState<List<CloudNotificationRecord>>
             }
             .catch { error ->
-                if (error is CancellationException) throw error
-                FirebaseProvider.handleFirestoreError(error, OperationType.LIST, "users/$uid/notifications")
-                emit(CloudStreamState.Error(FirebaseProvider.toUserSafeErrorMessage(error, "Unable to load notifications.")))
+                emit(toStreamError(error, OperationType.LIST, "users/$uid/notifications", "Unable to load notifications."))
             }
 
     suspend fun addSecurityNotification(uid: String, title: String, body: String, category: String = "SECURITY"): Result<Unit> {

@@ -14,10 +14,10 @@ LR operates strictly under a **Zero-Cost Infrastructure Policy** during Phase 02
 
 ## 2. Service-by-Service Spark Classification
 
-| Service | Status in LR-P02 | Spark Justification & Protection |
+| Service | Status in LR-P05 | Spark Justification & Protection |
 |---|---|---|
-| **Cloud Firestore** (`ai-studio-android-lr-817b442a-fef0-47ef-acc1-e9dc0bd794ad`) | **Active (No-Cost)** | Uses bounded queries (`limit(30)`–`limit(100)`), per-UID paths, `MemoryCacheSettings` (no disk bloat), and `1..100` batch pruning. |
-| **Firebase Authentication** (`Google`, `Email/Password`, `Microsoft`, `Email-Link`) | **Active / Prepared (No-Cost)** | Free on Spark plan. Anonymous auth is strictly prohibited. |
+| **Cloud Firestore** (`ai-studio-android-lr-817b442a-fef0-47ef-acc1-e9dc0bd794ad`) | **Active (No-Cost)** | Uses bounded queries (`limit(30)`–`limit(100)`), per-UID paths, `MemoryCacheSettings` (no disk bloat), and paginated (`<= 100`/page) `Source.SERVER` retention pruning. |
+| **Firebase Authentication** (`Google`, `Email/Password`, debug-emulator `Phone`) | **Active / Prepared (No-Cost)** | Free on Spark plan. Anonymous auth, Microsoft, Email-Link, and mandatory MFA are completely absent. |
 | **Firebase App Check** (`Debug` / `reCAPTCHA Enterprise`) | **Active (No-Cost tier)** | Configured via `R.string.recaptcha_site_key` in release and `DebugAppCheckProviderFactory` in debug. |
 | **Firebase AI Logic (`Firebase.ai`)** | **Active (Google AI Studio / Gemini Developer API)** | Uses `gemini-4-hydrogen` (primary) and `gemini-3.5-flash-lite` (fallback) with local rate/consent/App Check/redaction gates and optional `RemoteConfig` pause switch. |
 | **Firebase Remote Config (`RemoteConfigHelper`)** | **Active (No-Cost)** | Feature flags & allowlisted free-tier Gemini models only; 12-hour production minimum fetch interval (`43,200s`) protects quota. |

@@ -8,7 +8,7 @@ LR enforces backend multi-tenant isolation in `/firestore.rules` (deployed live 
 
 ### Core Principles
 - **Default Deny**: `match /{document=**} { allow read, write: if false; }` locks out all undefined root collections and arbitrary subcollections.
-- **UID Ownership (`isOwnerVerified(uid)`)**: Requires `request.auth != null && request.auth.uid == uid` AND enforces `request.auth.token.email_verified == true` whenever `sign_in_provider == 'password'` (`isEmailVerifiedIfPasswordProvider()`), plus bounded `isValidId()` (`1..128` chars) on single-document operations.
+- **UID Ownership (`isOwner(uid)` + Production-Ready `isOwnerVerified(uid)`)**: Requires `request.auth != null && request.auth.uid == uid` and bounded `isValidId()` (`1..128` chars) on single-document operations, strictly preventing any cross-user read or write (`Alice` vs `Bob`). Under Phase 05's temporary dev/testing policy (aligned with `AuthVerificationPolicy.REQUIRE_EMAIL_VERIFICATION_FOR_ACCESS = false`), `/firestore.rules` authorizes `isOwner(uid)` while keeping `isEmailVerifiedIfPasswordProvider()` and `isOwnerVerified(uid)` defined in-place so strict `email_verified == true` enforcement for password accounts is restored with a single-line rule swap prior to production launch.
 - **Deletion Tombstone Lock (`/deletionTombstones/{uid}`)**:
   - Permanent, zero-PII (`status == 'DELETED'`, `schemaVersion`, `createdAt <= request.time`) tombstone created before final `/users/{uid}` deletion (`allow update, delete: if false;`, `allow list: if false;`).
   - `/users/{uid}` `allow create` explicitly checks `!exists(/databases/$(database)/documents/deletionTombstones/$(uid))` so stale tokens or re-auth attempts under a tombstoned UID cannot resurrect deleted accounts.
@@ -16,18 +16,18 @@ LR enforces backend multi-tenant isolation in `/firestore.rules` (deployed live 
   - Blocks creating `/users/{uid}` directly with `accountStatus == 'DELETING'`.
   - Blocks further profile updates once `accountStatus == 'DELETING'` (`resource.data.accountStatus != 'DELETING'`), preventing state reversion (`DELETING -> ACTIVE`).
   - Blocks all subcollection `create` and `update` operations while `users/{uid}.accountStatus == 'DELETING'`, while preserving `allow delete` for verified client-side recursive cleanup.
-- **Denial-of-Wallet Ordering**: Evaluates static auth and payload validation helpers (`isOwnerVerified`, `isValidId`, `isValid[Entity]`) before relational `exists()` / `getAfter()` lookups.
+- **Denial-of-Wallet Ordering**: Evaluates static auth and payload validation helpers (`isOwner`, `isValidId`, `isValid[Entity]`) before relational `exists()` / `getAfter()` lookups.
 - **Anti-Enumeration**: `match /users/{uid}` and `match /deletionTombstones/{uid}` explicitly set `allow list: if false;`.
 - **Strict Field Allow-Lists, Enum & Array Type Guards, Immutability & Timestamp Bounds**:
   - `hasOnly` / `hasAll` reject privilege escalation fields (`role`, `isAdmin`, `subscriptionTier`), forbidden secret keys (`password`, `rawSms`, `otp`), and `@DocumentId` `id` keys.
-  - `analyses` enforces exact enum allowlists (`contentType`, `assessment`, `processingMode`, `syncStatus` in `['LOCAL_ONLY', 'PENDING_SYNC', 'SYNCED', 'RETRY_REQUIRED']`), `isStringList(..., maxLen)` element type guards, and immutable `createdAt` + `analysisTimestamp` on updates.
+  - `analyses` enforces exact enum allowlists (`contentType`, `assessment`, `processingMode`, `syncStatus` in `['LOCAL_ONLY', 'PENDING_SYNC', 'SYNCED', 'RETRY_REQUIRED']`), `isStringList(..., maxLen)` element type guards, and immutable `createdAt` + `analysisTimestamp` on updates (`toUpdateMap`).
   - `trustedContacts` enforces immutable `createdAt` and `addedAt` on updates.
   - `notifications` enforces content immutability on client updates (`affectedKeys().hasOnly(['read'])` with unchanged `title`, `body`, `category`, `schemaVersion`, and `createdAt`).
   - `reports` enforces `status in ['DRAFT', 'SUBMITTED']`, `sanitizedSummary <= 1200`, optional `referenceNumber <= 64`, and immutable `createdAt` on updates.
   - Enforces `createdAt <= request.time` and `updatedAt <= request.time` (`isValidTimestamp`), `ageEligible == true`, `age` strictly `18..120`, `prefId == 'main'`, `dataRetentionDays` bounded `1..365`, and rejects orphaned subcollection writes.
 
 ### Emulator Verification (`/firestore.test.js`)
-Executed via `FIRESTORE_EMULATOR_HOST="127.0.0.1:8085" node --test firestore.test.js` (**28/28 passed**, including tombstone recreate lock, partial updates, notification content immutability, saved-only paginated query, enum/list type guards, orphaned subcollection denial, and atomic `WriteBatch` operations).
+Executed via `firebase emulators:exec --only firestore --project demo-no-project "FIRESTORE_EMULATOR_HOST='127.0.0.1:8085' node --test firestore.test.js"` (**29/29 passed**, including temporary unverified-email dev parity + cross-user denial, tombstone recreate lock, `toUpdateMap` update immutability + retention prune query, partial updates, notification content immutability, saved-only paginated query, enum/list type guards, orphaned subcollection denial, and atomic `WriteBatch` operations).
 
 ---
 

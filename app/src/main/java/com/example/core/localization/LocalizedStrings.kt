@@ -119,7 +119,20 @@ data class LrStrings(
     val linkedMethodsTitle: String,
     val cloudSyncTitle: String,
     val logoutLabel: String,
-    val deleteAccountLabel: String
+    val deleteAccountLabel: String,
+    // Phase 05 UI/UX Refinement & Verification Strings
+    val languageSelectorLabel: String,
+    val toolsGroupMessagesAndCalls: String,
+    val toolsGroupPaymentsAndMedia: String,
+    val toolsGroupAppsAndIdentity: String,
+    val notificationsEmptyTitle: String,
+    val notificationsEmptyDesc: String,
+    val notificationsMarkRead: String,
+    val notificationsDelete: String,
+    val emailVerificationPendingTitle: String,
+    val emailVerificationPendingBody: String,
+    val resendVerificationLabel: String,
+    val checkVerificationLabel: String
 )
 
 object LocalizedStrings {
@@ -249,7 +262,19 @@ object LocalizedStrings {
         linkedMethodsTitle = "Linked sign-in methods",
         cloudSyncTitle = "Cloud sync",
         logoutLabel = "Sign out",
-        deleteAccountLabel = "Delete account permanently"
+        deleteAccountLabel = "Delete account permanently",
+        languageSelectorLabel = "Language",
+        toolsGroupMessagesAndCalls = "Messages, Links & Calls",
+        toolsGroupPaymentsAndMedia = "Payments, QR & Screenshots",
+        toolsGroupAppsAndIdentity = "Apps & Account Identity",
+        notificationsEmptyTitle = "No cloud notifications",
+        notificationsEmptyDesc = "Account security and sync alerts for your UID appear here.",
+        notificationsMarkRead = "Mark read",
+        notificationsDelete = "Delete notification",
+        emailVerificationPendingTitle = "Email verification pending",
+        emailVerificationPendingBody = "Verify your email address when convenient to secure account recovery and notifications.",
+        resendVerificationLabel = "Resend email",
+        checkVerificationLabel = "Check status"
     )
 
     private val hindi = LrStrings(
@@ -372,7 +397,19 @@ object LocalizedStrings {
         linkedMethodsTitle = "लिंक किए गए साइन-इन तरीके",
         cloudSyncTitle = "क्लाउड सिंक",
         logoutLabel = "साइन आउट करें",
-        deleteAccountLabel = "खाता स्थायी रूप से हटाएं"
+        deleteAccountLabel = "खाता स्थायी रूप से हटाएं",
+        languageSelectorLabel = "भाषा चुनें",
+        toolsGroupMessagesAndCalls = "संदेश, लिंक और कॉल",
+        toolsGroupPaymentsAndMedia = "भुगतान, QR और स्क्रीनशॉट",
+        toolsGroupAppsAndIdentity = "ऐप और खाता पहचान",
+        notificationsEmptyTitle = "अभी कोई सूचना नहीं है",
+        notificationsEmptyDesc = "आपके खाते की सुरक्षा और सिंक सूचनाएं यहां दिखेंगी।",
+        notificationsMarkRead = "पढ़ा हुआ चिह्नित करें",
+        notificationsDelete = "सूचना हटाएं",
+        emailVerificationPendingTitle = "ईमेल सत्यापन बाकी है",
+        emailVerificationPendingBody = "खाता रिकवरी को सुरक्षित रखने के लिए सुविधा होने पर अपना ईमेल सत्यापित करें।",
+        resendVerificationLabel = "ईमेल फिर भेजें",
+        checkVerificationLabel = "स्थिति जांचें"
     )
 
     private val telugu = LrStrings(
@@ -495,6 +532,18 @@ object LocalizedStrings {
         linkedMethodsTitle = "లింక్ చేసిన సైన్-ఇన్ పద్ధతులు",
         cloudSyncTitle = "క్లౌడ్ సింక్",
         logoutLabel = "సైన్ అవుట్ చేయండి",
-        deleteAccountLabel = "ఖాతాను శాశ్వతంగా తొలగించండి"
+        deleteAccountLabel = "ఖాతాను శాశ్వతంగా తొలగించండి",
+        languageSelectorLabel = "భాషను ఎంచుకోండి",
+        toolsGroupMessagesAndCalls = "సందేశాలు, లింక్‌లు & కాల్స్",
+        toolsGroupPaymentsAndMedia = "చెల్లింపులు, QR & స్క్రీన్‌షాట్లు",
+        toolsGroupAppsAndIdentity = "యాప్‌లు & ఖాతా గుర్తింపు",
+        notificationsEmptyTitle = "నోటిఫికేషన్లు లేవు",
+        notificationsEmptyDesc = "మీ ఖాతా భద్రత మరియు సింక్ అలర్ట్‌లు ఇక్కడ కనిపిస్తాయి.",
+        notificationsMarkRead = "చదివినట్లు గుర్తించు",
+        notificationsDelete = "నోటిఫికేషన్ తొలగించు",
+        emailVerificationPendingTitle = "ఇమెయిల్ ధృవీకరణ పెండింగ్‌లో ఉంది",
+        emailVerificationPendingBody = "ఖాతా రికవరీ కోసం వీలైనప్పుడు మీ ఇమెయిల్‌ను ధృవీకరించండి.",
+        resendVerificationLabel = "మళ్లీ పంపండి",
+        checkVerificationLabel = "స్థితి తనిఖీ"
     )
 }

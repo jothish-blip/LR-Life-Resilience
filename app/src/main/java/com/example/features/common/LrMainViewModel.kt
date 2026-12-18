@@ -11,6 +11,7 @@ import com.example.core.authentication.AuthRepository
 import com.example.core.authentication.AuthSessionState
 import com.example.core.authentication.AuthUserSummary
 import com.example.core.authentication.AuthValidators
+import com.example.core.authentication.AuthVerificationPolicy
 import com.example.core.authentication.PhoneCodeStartResult
 import com.example.core.common.ConnectivityHelper
 import com.example.core.common.LrNotificationHelper
@@ -147,6 +148,8 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
     private val streamBanners = ConcurrentHashMap<String, CloudSyncStatusBanner>()
     @Volatile
     private var hasRunSessionRetentionPrune: Boolean = false
+    @Volatile
+    private var isRetentionPruneInFlight: Boolean = false
     @Volatile
     private var lastAnalysesCursor: DocumentSnapshot? = null
     private var paginatedOlderAnalyses: List<AnalysisResult> = emptyList()
@@ -378,7 +381,7 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
-        val emailOnlyUnverified = user.linkedProviderIds == listOf("password") && !user.emailVerified
+        val emailOnlyUnverified = AuthVerificationPolicy.shouldBlockUnverifiedPasswordUser(user)
         if (emailOnlyUnverified) {
             teardownAccountScope()
             _sessionState.value = AuthSessionState.AwaitingEmailVerification(user)
@@ -507,13 +510,30 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
     fun retryAuthDeletionOnTombstoned() {
         val state = _sessionState.value as? AuthSessionState.AccountDeletionTombstoned ?: return
         viewModelScope.launch {
+            _authError.value = null
+            // Ensure any leftover Firestore subcollections or root profile from a partial wipe are cleaned up first
+            val firestoreCleanup = cloudRepo.deleteAllUserFirestoreData(state.user.uid)
+            if (firestoreCleanup.isFailure) {
+                val err = firestoreCleanup.exceptionOrNull()
+                _authError.value = FirebaseProvider.toUserSafeErrorMessage(
+                    err ?: Exception("Cloud deletion incomplete."),
+                    "Could not finish clearing cloud records. Check connectivity and retry."
+                )
+                return@launch
+            }
             val res = authRepository.deleteCurrentAuthUser()
             if (res.isSuccess) {
                 withContext(NonCancellable) {
                     teardownAccountScope()
-                    FirebaseProvider.terminateAndClearFirestoreCache(appContext)
+                    val cacheRes = FirebaseProvider.terminateAndClearFirestoreCache(appContext)
                     authRepository.signOutCompletely()
-                    _sessionState.value = AuthSessionState.Unauthenticated("Deleted account authentication finalized.")
+                    _sessionState.value = AuthSessionState.Unauthenticated(
+                        if (cacheRes.isSuccess) {
+                            "Deleted account authentication finalized."
+                        } else {
+                            "Account deleted. Restart the app if any in-memory cache warning persists."
+                        }
+                    )
                 }
             } else {
                 val err = res.exceptionOrNull()
@@ -577,9 +597,13 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
                             _preferences.value = domainPrefs
                             devicePrefsRepo.setThemeMode(domainPrefs.themeMode)
                             devicePrefsRepo.setLanguage(domainPrefs.language)
-                            if (!hasRunSessionRetentionPrune) {
-                                hasRunSessionRetentionPrune = true
+                            if (!hasRunSessionRetentionPrune && !isRetentionPruneInFlight) {
+                                isRetentionPruneInFlight = true
                                 cloudRepo.pruneExpiredAnalyses(uid, domainPrefs.dataRetentionDays)
+                                    .onSuccess {
+                                        if (isCurrentSession()) hasRunSessionRetentionPrune = true
+                                    }
+                                isRetentionPruneInFlight = false
                             }
                         }
                     }
@@ -783,6 +807,7 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
         streamBanners.clear()
         _syncBanner.value = CloudSyncStatusBanner.SYNCED
         hasRunSessionRetentionPrune = false
+        isRetentionPruneInFlight = false
         lastAnalysesCursor = null
         paginatedOlderAnalyses = emptyList()
         latestHeadAnalyses = emptyList()
@@ -928,9 +953,15 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             clearAuthMessages()
             when (val res = authRepository.resendEmailVerification()) {
-                is AuthOperationOutcome.VerificationEmailSent ->
-                    _authInfoMessage.value = "Verification link sent. Open your inbox and verify before continuing."
-                is AuthOperationOutcome.Failure -> _authError.value = res.userMessage
+                is AuthOperationOutcome.VerificationEmailSent -> {
+                    val msg = "Verification link sent. Open your inbox and verify your email."
+                    _authInfoMessage.value = msg
+                    _profileSaveNotice.value = msg
+                }
+                is AuthOperationOutcome.Failure -> {
+                    _authError.value = res.userMessage
+                    _profileSaveNotice.value = res.userMessage
+                }
                 else -> {}
             }
         }
@@ -942,12 +973,20 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
             when (val res = authRepository.refreshUserVerificationStatus()) {
                 is AuthOperationOutcome.Success -> {
                     if (res.user.emailVerified) {
+                        val msg = "Email address verified."
+                        _authInfoMessage.value = msg
+                        _profileSaveNotice.value = msg
                         handleAuthUserChanged(res.user)
                     } else {
-                        _authError.value = "Email is still unverified. Click the verification link in your inbox, then tap Check Again."
+                        val pendingMsg = "Email is still unverified. Click the verification link in your inbox, then tap Check Again."
+                        _authError.value = pendingMsg
+                        _profileSaveNotice.value = pendingMsg
                     }
                 }
-                is AuthOperationOutcome.Failure -> _authError.value = res.userMessage
+                is AuthOperationOutcome.Failure -> {
+                    _authError.value = res.userMessage
+                    _profileSaveNotice.value = res.userMessage
+                }
                 else -> {}
             }
         }
@@ -976,7 +1015,12 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun handleAuthOutcome(outcome: AuthOperationOutcome, restoreUnauthIfCancelled: Boolean) {
         when (outcome) {
-            is AuthOperationOutcome.Success -> { /* AuthStateListener drives session transition */ }
+            is AuthOperationOutcome.Success -> {
+                if (!outcome.verificationDispatchNotice.isNullOrBlank()) {
+                    _authInfoMessage.value = outcome.verificationDispatchNotice
+                    _profileSaveNotice.value = outcome.verificationDispatchNotice
+                }
+            }
             AuthOperationOutcome.Cancelled -> {
                 if (restoreUnauthIfCancelled) _sessionState.value = AuthSessionState.Unauthenticated()
             }

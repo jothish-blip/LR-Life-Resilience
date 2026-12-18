@@ -386,8 +386,12 @@ class AuthRepository(private val appContext: Context) {
         return try {
             val res = auth.createUserWithEmailAndPassword(email.trim(), password).awaitResult()
             val fbUser = res.user ?: return AuthOperationOutcome.Failure("Account creation incomplete.")
-            runCatching { fbUser.sendEmailVerification().awaitResult() }
-            AuthOperationOutcome.Success(fbUser.toAuthSummary())
+            val (emailSent, dispatchNotice) = dispatchVerificationEmailSafe(fbUser)
+            AuthOperationOutcome.Success(
+                user = fbUser.toAuthSummary(),
+                verificationEmailSent = emailSent,
+                verificationDispatchNotice = dispatchNotice
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -404,12 +408,32 @@ class AuthRepository(private val appContext: Context) {
             val cred = EmailAuthProvider.getCredential(email.trim(), password)
             val res = user.linkWithCredential(cred).awaitResult()
             val linkedUser = res.user ?: return AuthOperationOutcome.Failure("Linking incomplete.")
-            runCatching { linkedUser.sendEmailVerification().awaitResult() }
-            AuthOperationOutcome.Success(linkedUser.toAuthSummary())
+            val (emailSent, dispatchNotice) = dispatchVerificationEmailSafe(linkedUser)
+            AuthOperationOutcome.Success(
+                user = linkedUser.toAuthSummary(),
+                verificationEmailSent = emailSent,
+                verificationDispatchNotice = dispatchNotice
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             mapException(e)
+        }
+    }
+
+    private suspend fun dispatchVerificationEmailSafe(user: FirebaseUser): Pair<Boolean, String> {
+        return try {
+            user.sendEmailVerification().awaitResult()
+            true to "Verification email sent to ${user.email ?: "your inbox"}."
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val safeReason = FirebaseProvider.toUserSafeErrorMessage(
+                e,
+                "Verification email could not be sent right now."
+            )
+            Log.w(TAG, "Verification email dispatch warning (${e.javaClass.simpleName}).")
+            false to "Account active (email unverified). Verification email could not be sent yet: $safeReason"
         }
     }
 
@@ -506,7 +530,11 @@ class AuthRepository(private val appContext: Context) {
                     AuthProviderActivationState.PREPARED_REQUIRES_CONSOLE_SETUP
                 },
                 freeTierCompatible = true,
-                statusDetail = "Active client flow with email_verified enforcement; requires Email/Password toggle in Firebase Console."
+                statusDetail = if (AuthVerificationPolicy.REQUIRE_EMAIL_VERIFICATION_FOR_ACCESS) {
+                    "Active client flow with email_verified enforcement; requires Email/Password toggle in Firebase Console."
+                } else {
+                    "Active client flow (temporary dev/test policy: unverified email allowed in-app while UID isolation remains enforced)."
+                }
             ),
             AuthProviderReadiness(
                 providerId = "phone",

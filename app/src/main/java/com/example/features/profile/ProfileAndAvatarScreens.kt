@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -28,14 +29,13 @@ import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.Logout
+import androidx.compose.material.icons.outlined.MarkEmailRead
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -52,11 +52,13 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.core.authentication.AuthUserSummary
 import com.example.core.authentication.AuthValidators
 import com.example.core.design.LrConfirmDialog
+import com.example.core.design.LrLanguageDropdown
 import com.example.core.design.LrPrimaryButton
 import com.example.core.design.LrSecondaryButton
 import com.example.core.design.LrSettingsRow
@@ -171,7 +173,9 @@ fun ProfileScreen(
     onOpenAccountSecurity: () -> Unit,
     onSignOut: () -> Unit,
     onOpenDeleteAccount: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onResendVerificationEmail: () -> Unit = {},
+    onCheckEmailVerified: () -> Unit = {}
 ) {
     BackHandler { onBack() }
 
@@ -243,6 +247,7 @@ fun ProfileScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .imePadding()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -317,6 +322,57 @@ fun ProfileScreen(
                     }
                 }
 
+                if (!user.email.isNullOrBlank() && !user.emailVerified) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = colors.secondaryBackground,
+                        border = BorderStroke(1.dp, colors.border),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("profile_verification_pending_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.MarkEmailRead,
+                                    contentDescription = null,
+                                    tint = colors.primaryText
+                                )
+                                Text(
+                                    text = strings.emailVerificationPendingTitle,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = colors.primaryText
+                                )
+                            }
+                            Text(
+                                text = strings.emailVerificationPendingBody,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.secondaryText
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                LrSecondaryButton(
+                                    text = strings.resendVerificationLabel,
+                                    onClick = onResendVerificationEmail,
+                                    modifier = Modifier.weight(1f),
+                                    testTag = "profile_resend_verification_button"
+                                )
+                                LrSecondaryButton(
+                                    text = strings.checkVerificationLabel,
+                                    onClick = onCheckEmailVerified,
+                                    modifier = Modifier.weight(1f),
+                                    testTag = "profile_check_verified_button"
+                                )
+                            }
+                        }
+                    }
+                }
+
                 if (!saveNotice.isNullOrBlank()) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
@@ -355,12 +411,14 @@ fun ProfileScreen(
                     value = firstName,
                     onValueChange = { firstName = it.take(80) },
                     label = "First name",
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                     testTag = "profile_first_name_input"
                 )
                 LrTextInput(
                     value = lastName,
                     onValueChange = { lastName = it.take(80) },
                     label = "Last name",
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                     testTag = "profile_last_name_input"
                 )
                 OutlinedTextField(
@@ -368,7 +426,10 @@ fun ProfileScreen(
                     onValueChange = { input -> ageText = input.filter { it.isDigit() }.take(3) },
                     label = { Text("Age in years (18–120)") },
                     singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Number,
+                        imeAction = ImeAction.Next
+                    ),
                     isError = ageValidationError != null,
                     supportingText = if (ageValidationError != null) {
                         { Text(ageValidationError, style = MaterialTheme.typography.bodySmall, color = colors.secondaryText) }
@@ -388,53 +449,45 @@ fun ProfileScreen(
                     value = country,
                     onValueChange = { country = it.take(80) },
                     label = "Country",
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                     testTag = "profile_country_input"
                 )
                 LrTextInput(
                     value = stateOrRegion,
                     onValueChange = { stateOrRegion = it.take(80) },
                     label = "State / Region",
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                     testTag = "profile_state_input"
                 )
                 LrTextInput(
                     value = cityOrTown,
                     onValueChange = { cityOrTown = it.take(80) },
                     label = "City / Town (optional)",
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                     testTag = "profile_city_input"
                 )
                 LrTextInput(
                     value = profession,
                     onValueChange = { profession = it.take(80) },
                     label = "Profession / Role",
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                     testTag = "profile_profession_input"
                 )
                 LrTextInput(
                     value = discoverySource,
                     onValueChange = { discoverySource = it.take(80) },
-                    label = "How you heard about LR (optional)"
+                    label = "How you heard about LR (optional)",
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done)
                 )
 
-                Text(
-                    text = strings.languageSection,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = colors.primaryText
+                LrLanguageDropdown(
+                    selectedLanguage = preferredLanguage,
+                    onSelectLanguage = { preferredLanguage = it },
+                    compact = false,
+                    label = strings.languageSelectorLabel,
+                    testTag = "profile_language_dropdown",
+                    optionTestTagPrefix = "profile_language_option"
                 )
-                AppLanguage.entries.forEach { lang ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 48.dp)
-                            .clickable { preferredLanguage = lang },
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RadioButton(
-                            selected = preferredLanguage == lang,
-                            onClick = { preferredLanguage = lang },
-                            colors = RadioButtonDefaults.colors(selectedColor = colors.primaryText)
-                        )
-                        Text("${lang.nativeName} (${lang.displayName})", color = colors.primaryText)
-                    }
-                }
 
                 LrPrimaryButton(
                     text = "Save profile changes",

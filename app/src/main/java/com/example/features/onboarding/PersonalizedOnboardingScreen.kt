@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.widthIn
@@ -32,8 +33,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -49,11 +48,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.core.authentication.AuthUserSummary
 import com.example.core.authentication.AuthValidators
 import com.example.core.design.LrErrorState
+import com.example.core.design.LrLanguageDropdown
 import com.example.core.design.LrLoadingState
 import com.example.core.design.LrPrimaryButton
 import com.example.core.design.LrSecondaryButton
@@ -128,6 +129,7 @@ fun PersonalizedOnboardingScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 600.dp)
+                .imePadding()
                 .padding(horizontal = 24.dp, vertical = 18.dp)
         ) {
             Row(
@@ -214,12 +216,14 @@ fun PersonalizedOnboardingScreen(
                                 value = firstName,
                                 onValueChange = { firstName = it.take(80) },
                                 label = "First name *",
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                                 testTag = "onboarding_first_name_input"
                             )
                             LrTextInput(
                                 value = lastName,
                                 onValueChange = { lastName = it.take(80) },
                                 label = "Last name *",
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                                 testTag = "onboarding_last_name_input"
                             )
                             OutlinedTextField(
@@ -228,7 +232,10 @@ fun PersonalizedOnboardingScreen(
                                 label = { Text("Age in years (18–120) *") },
                                 placeholder = { Text("e.g., 28") },
                                 singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Number,
+                                    imeAction = ImeAction.Done
+                                ),
                                 isError = ageText.isNotEmpty() && ageValidationError != null,
                                 supportingText = if (ageText.isNotEmpty() && ageValidationError != null) {
                                     { Text(ageValidationError, style = MaterialTheme.typography.bodySmall, color = colors.secondaryText) }
@@ -261,6 +268,7 @@ fun PersonalizedOnboardingScreen(
                                 value = country,
                                 onValueChange = { country = it.take(80) },
                                 label = "Country *",
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                                 testTag = "onboarding_country_input"
                             )
                             LrTextInput(
@@ -268,43 +276,29 @@ fun PersonalizedOnboardingScreen(
                                 onValueChange = { stateOrRegion = it.take(80) },
                                 label = "State / Region *",
                                 placeholder = "e.g., Telangana, Maharashtra, Karnataka",
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                                 testTag = "onboarding_state_input"
                             )
                             LrTextInput(
                                 value = cityOrTown,
                                 onValueChange = { cityOrTown = it.take(80) },
                                 label = "City / Town / Village (optional)",
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                                 testTag = "onboarding_city_input"
                             )
 
                             HorizontalDivider(thickness = 1.dp, color = colors.border)
-                            Text(
-                                text = strings.languageSection,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = colors.primaryText
+                            LrLanguageDropdown(
+                                selectedLanguage = selectedLanguage,
+                                onSelectLanguage = { lang ->
+                                    selectedLanguage = lang
+                                    onLanguagePreview(lang)
+                                },
+                                compact = false,
+                                label = strings.languageSelectorLabel,
+                                testTag = "onboarding_language_dropdown",
+                                optionTestTagPrefix = "onboarding_language_option"
                             )
-                            AppLanguage.entries.forEach { lang ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .defaultMinSize(minHeight = 48.dp)
-                                        .clickable {
-                                            selectedLanguage = lang
-                                            onLanguagePreview(lang)
-                                        },
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    RadioButton(
-                                        selected = selectedLanguage == lang,
-                                        onClick = {
-                                            selectedLanguage = lang
-                                            onLanguagePreview(lang)
-                                        },
-                                        colors = RadioButtonDefaults.colors(selectedColor = colors.primaryText)
-                                    )
-                                    Text("${lang.nativeName} (${lang.displayName})", color = colors.primaryText)
-                                }
-                            }
                         }
 
                         2 -> {
@@ -353,6 +347,7 @@ fun PersonalizedOnboardingScreen(
                                 value = profession,
                                 onValueChange = { profession = it.take(80) },
                                 label = "Or enter custom profession *",
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                                 testTag = "onboarding_profession_input"
                             )
                         }

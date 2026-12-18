@@ -13,12 +13,14 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -53,6 +55,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -61,6 +64,7 @@ import com.example.BuildConfig
 import com.example.core.authentication.AuthSessionState
 import com.example.core.authentication.AuthValidators
 import com.example.core.design.LrErrorState
+import com.example.core.design.LrLanguageDropdown
 import com.example.core.design.LrLoadingState
 import com.example.core.design.LrPrimaryButton
 import com.example.core.design.LrSecondaryButton
@@ -252,6 +256,7 @@ fun AuthFlowRoot(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 600.dp)
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -262,30 +267,14 @@ fun AuthFlowRoot(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 LrWordmark(large = true)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    AppLanguage.entries.forEach { lang ->
-                        val selected = currentLanguage == lang
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = if (selected) colors.primaryButton else colors.secondaryBackground,
-                            border = BorderStroke(1.dp, if (selected) colors.primaryButton else colors.border),
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 48.dp)
-                                .clickable { onSelectLanguage(lang) }
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
-                            ) {
-                                Text(
-                                    text = lang.code.uppercase(),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (selected) colors.primaryButtonText else colors.primaryText
-                                )
-                            }
-                        }
-                    }
-                }
+                LrLanguageDropdown(
+                    selectedLanguage = currentLanguage,
+                    onSelectLanguage = onSelectLanguage,
+                    compact = true,
+                    label = null,
+                    testTag = "auth_language_dropdown",
+                    optionTestTagPrefix = "auth_language_option"
+                )
             }
 
             Text(
@@ -437,6 +426,7 @@ private fun PhoneEntryScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 600.dp)
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -539,6 +529,7 @@ private fun PhoneOtpVerificationScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 600.dp)
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -691,6 +682,7 @@ private fun EmailAuthScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 600.dp)
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -726,6 +718,10 @@ private fun EmailAuthScreen(
                 },
                 label = "Email address",
                 placeholder = "name@example.com",
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Email,
+                    imeAction = ImeAction.Next
+                ),
                 testTag = "email_auth_email_input"
             )
 
@@ -738,7 +734,15 @@ private fun EmailAuthScreen(
                 label = { Text("Password") },
                 singleLine = true,
                 visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
+                    imeAction = if (isRegisterMode) ImeAction.Next else ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        if (!isRegisterMode) onSignIn(email, password)
+                    }
+                ),
                 trailingIcon = {
                     IconButton(onClick = { showPassword = !showPassword }) {
                         Icon(
@@ -773,7 +777,21 @@ private fun EmailAuthScreen(
                     label = { Text("Confirm password") },
                     singleLine = true,
                     visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Done
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            val validationErr = AuthValidators.validatePasswordConfirmation(password, confirmPassword)
+                            if (validationErr != null) {
+                                localValidationError = validationErr
+                            } else {
+                                localValidationError = null
+                                onRegister(email, password)
+                            }
+                        }
+                    ),
                     supportingText = if (confirmHint != null) {
                         { Text(confirmHint, style = MaterialTheme.typography.bodySmall, color = colors.secondaryText) }
                     } else null,
@@ -819,7 +837,7 @@ private fun EmailAuthScreen(
             }
 
             LrPrimaryButton(
-                text = if (isRegisterMode) "Create Account & Verify Email" else "Sign In",
+                text = if (isRegisterMode) "Create Account" else "Sign In",
                 icon = Icons.Outlined.Lock,
                 onClick = {
                     if (isRegisterMode) {
@@ -890,6 +908,7 @@ private fun AccountRecoveryScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 600.dp)
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)

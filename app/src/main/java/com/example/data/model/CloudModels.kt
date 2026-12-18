@@ -46,6 +46,16 @@ enum class CloudSyncStatusBanner {
 }
 
 object CloudSyncMetadataResolver {
+    fun resolveSnapshotBanner(
+        hasPendingWrites: Boolean,
+        isFromCache: Boolean,
+        isOnline: Boolean
+    ): CloudSyncStatusBanner = when {
+        hasPendingWrites && isOnline -> CloudSyncStatusBanner.SYNCING
+        hasPendingWrites || isFromCache || !isOnline -> CloudSyncStatusBanner.OFFLINE_MEMORY_ONLY
+        else -> CloudSyncStatusBanner.SYNCED
+    }
+
     fun combineBanners(banners: Collection<CloudSyncStatusBanner>): CloudSyncStatusBanner {
         if (banners.isEmpty()) return CloudSyncStatusBanner.SYNCED
         val priority = listOf(
@@ -384,6 +394,30 @@ data class CloudAnalysisRecord(
                 "syncStatus" to SyncStatus.SYNCED.name,
                 "schemaVersion" to CURRENT_CLOUD_SCHEMA_VERSION,
                 "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        }
+
+        fun toUpdateMap(result: AnalysisResult): Map<String, Any> {
+            return mapOf(
+                "contentType" to result.contentType.name.take(40),
+                "sanitizedTitle" to sanitizeText(result.sanitizedTitle, 120).ifBlank { "Analysis item" },
+                "assessment" to result.assessment.name.take(40),
+                "threatCategories" to sanitizeList(result.threatCategories, 12, 120),
+                "summary" to sanitizeText(result.summary, 800),
+                "whyItMatters" to sanitizeText(result.whyItMatters, 600),
+                "observedIndicators" to sanitizeList(result.observedIndicators, 25, 240),
+                "inferredIndicators" to sanitizeList(result.inferredIndicators, 25, 240),
+                "recommendedActions" to sanitizeList(result.recommendedActions, 25, 240),
+                "verificationSteps" to sanitizeList(result.verificationSteps, 25, 240),
+                "limitations" to sanitizeList(result.limitations, 25, 240),
+                "evidenceSources" to sanitizeList(result.evidenceSources, 20, 160),
+                "extractedArtifacts" to sanitizeList(result.extractedArtifacts, 25, 240),
+                "technicalDetails" to sanitizeText(result.technicalDetails, 1600),
+                "processingMode" to result.processingMode.name.take(40),
+                "saved" to result.isSaved,
+                "syncStatus" to SyncStatus.SYNCED.name,
+                "schemaVersion" to CURRENT_CLOUD_SCHEMA_VERSION,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
         }

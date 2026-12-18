@@ -33,6 +33,10 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.GppBad
 import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.MarkEmailRead
+import androidx.compose.material.icons.outlined.NotificationsNone
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material.icons.outlined.VerifiedUser
@@ -41,6 +45,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -77,9 +83,14 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.core.localization.AppLanguage
+import com.example.data.model.CloudNotificationRecord
 import com.example.domain.model.AssessmentLevel
 import com.example.ui.theme.InterFontFamily
 import com.example.ui.theme.LocalLrColors
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun LrWordmark(
@@ -349,6 +360,8 @@ fun LrTextInput(
     minLines: Int = 1,
     maxLines: Int = if (singleLine) 1 else 8,
     supportingText: String? = null,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
     testTag: String? = null
 ) {
     val colors = LocalLrColors.current
@@ -367,6 +380,8 @@ fun LrTextInput(
         singleLine = singleLine,
         minLines = minLines,
         maxLines = maxLines,
+        keyboardOptions = keyboardOptions,
+        keyboardActions = keyboardActions,
         shape = RoundedCornerShape(8.dp),
         colors = OutlinedTextFieldDefaults.colors(
             focusedBorderColor = colors.primaryText,
@@ -1110,6 +1125,255 @@ fun LrSettingsSwitchRow(
         }
         if (showDivider) {
             HorizontalDivider(thickness = 1.dp, color = colors.border, modifier = Modifier.padding(horizontal = 20.dp))
+        }
+    }
+}
+
+@Composable
+fun LrLanguageDropdown(
+    selectedLanguage: AppLanguage,
+    onSelectLanguage: (AppLanguage) -> Unit,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+    label: String? = null,
+    testTag: String = "language_dropdown",
+    optionTestTagPrefix: String? = null
+) {
+    val colors = LocalLrColors.current
+    var expanded by rememberSaveable { mutableStateOf(false) }
+
+    Column(modifier = modifier) {
+        if (!label.isNullOrBlank()) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.secondaryText,
+                modifier = Modifier.padding(bottom = 6.dp)
+            )
+        }
+        Box {
+            Surface(
+                onClick = { expanded = true },
+                shape = RoundedCornerShape(8.dp),
+                color = colors.secondaryBackground,
+                border = BorderStroke(1.dp, colors.border),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .then(if (!compact) Modifier.fillMaxWidth() else Modifier)
+                    .testTag(testTag)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Language,
+                        contentDescription = label ?: "Language",
+                        tint = colors.primaryText,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = if (compact) selectedLanguage.nativeName else "${selectedLanguage.nativeName} (${selectedLanguage.displayName})",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.primaryText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = if (!compact) Modifier.weight(1f) else Modifier
+                    )
+                    Icon(
+                        imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                        contentDescription = if (expanded) "Collapse language list" else "Expand language list",
+                        tint = colors.primaryText,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            DropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false },
+                modifier = Modifier.background(colors.elevatedSurface)
+            ) {
+                AppLanguage.entries.forEach { lang ->
+                    val isSelected = lang == selectedLanguage
+                    DropdownMenuItem(
+                        text = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "${lang.nativeName} (${lang.displayName})",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = colors.primaryText
+                                )
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.CheckCircle,
+                                        contentDescription = "Selected",
+                                        tint = colors.primaryText,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        },
+                        onClick = {
+                            expanded = false
+                            onSelectLanguage(lang)
+                        },
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .then(
+                                if (optionTestTagPrefix != null) {
+                                    Modifier.testTag("${optionTestTagPrefix}_${lang.code}")
+                                } else {
+                                    Modifier
+                                }
+                            )
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun LrNotificationsSheet(
+    title: String,
+    emptyTitle: String,
+    emptyDescription: String,
+    markReadLabel: String,
+    deleteLabel: String,
+    notifications: List<CloudNotificationRecord>,
+    onMarkRead: (String) -> Unit,
+    onDelete: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LocalLrColors.current
+    val dateFormat = SimpleDateFormat("dd MMM, hh:mm a", Locale.ENGLISH)
+
+    LrBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("notifications_sheet"),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.primaryText,
+                    modifier = Modifier.semantics { heading() }
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("notifications_close_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Close",
+                        tint = colors.primaryText
+                    )
+                }
+            }
+
+            if (notifications.isEmpty()) {
+                LrEmptyState(
+                    icon = Icons.Outlined.NotificationsNone,
+                    title = emptyTitle,
+                    description = emptyDescription
+                )
+            } else {
+                notifications.forEach { item ->
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (!item.read) colors.secondaryBackground else colors.primaryBackground,
+                        border = BorderStroke(
+                            width = if (!item.read) 1.5.dp else 1.dp,
+                            color = if (!item.read) colors.primaryText else colors.border
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("notification_item_${item.id}")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = item.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = if (!item.read) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = colors.primaryText,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = { onDelete(item.id) },
+                                    modifier = Modifier.testTag("notification_delete_${item.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.DeleteOutline,
+                                        contentDescription = deleteLabel,
+                                        tint = colors.secondaryText,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = item.body,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.secondaryText
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val tsText = item.createdAt?.toDate()?.let { dateFormat.format(it) } ?: item.category
+                                Text(
+                                    text = tsText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.mutedText
+                                )
+                                if (!item.read) {
+                                    TextButton(
+                                        onClick = { onMarkRead(item.id) },
+                                        modifier = Modifier
+                                            .defaultMinSize(minHeight = 48.dp)
+                                            .testTag("notification_mark_read_${item.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.MarkEmailRead,
+                                            contentDescription = null,
+                                            tint = colors.primaryText,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = markReadLabel,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = colors.primaryText
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(12.dp))
         }
     }
 }

@@ -28,11 +28,14 @@ import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.ImageSearch
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Message
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.ReportProblem
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -79,7 +82,9 @@ fun HomeScreen(
     onOpenSafetyGuidance: () -> Unit,
     onOpenReportCybercrime: () -> Unit,
     onOpenEmergency: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    unreadNotificationsCount: Int = 0,
+    onOpenNotifications: () -> Unit = {}
 ) {
     val colors = LocalLrColors.current
 
@@ -103,13 +108,49 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    LrWordmark(subtitle = profile?.firstName?.takeIf { it.isNotBlank() }?.let { "Welcome, $it" } ?: strings.appFullName)
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        LrWordmark(
+                            subtitle = profile?.firstName?.takeIf { it.isNotBlank() }?.let { "Welcome, $it" }
+                                ?: strings.appFullName
+                        )
                         if (profile != null) {
                             CloudSyncStatusChip(syncBanner = syncBanner)
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        IconButton(
+                            onClick = onOpenNotifications,
+                            modifier = Modifier.testTag("home_notifications_button")
+                        ) {
+                            BadgedBox(
+                                badge = {
+                                    if (unreadNotificationsCount > 0) {
+                                        Badge(
+                                            containerColor = colors.primaryButton,
+                                            contentColor = colors.primaryButtonText
+                                        ) {
+                                            Text(
+                                                text = if (unreadNotificationsCount > 9) "9+" else unreadNotificationsCount.toString(),
+                                                style = MaterialTheme.typography.labelSmall
+                                            )
+                                        }
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Notifications,
+                                    contentDescription = strings.notificationsSection,
+                                    tint = colors.primaryText
+                                )
+                            }
+                        }
+                        if (profile != null) {
                             Box(
                                 modifier = Modifier
                                     .clickable(onClick = onOpenProfile)
@@ -173,27 +214,46 @@ fun HomeScreen(
             }
 
             item {
-                val tools = listOf(
-                    Triple(AnalysisType.MESSAGE, Icons.Outlined.Message, strings.toolMessageTitle to strings.toolMessageDesc),
-                    Triple(AnalysisType.URL, Icons.Outlined.Link, strings.toolLinkTitle to strings.toolLinkDesc),
-                    Triple(AnalysisType.CALL_NUMBER, Icons.Outlined.Call, strings.toolCallTitle to strings.toolCallDesc),
-                    Triple(AnalysisType.APPLICATION_APK, Icons.Outlined.Android, strings.toolApkTitle to strings.toolApkDesc),
-                    Triple(AnalysisType.QR_CODE, Icons.Outlined.QrCodeScanner, strings.toolQrTitle to strings.toolQrDesc),
-                    Triple(AnalysisType.PAYMENT_UPI, Icons.Outlined.CurrencyRupee, strings.toolPaymentTitle to strings.toolPaymentDesc),
-                    Triple(AnalysisType.EMAIL, Icons.Outlined.Email, strings.toolEmailTitle to strings.toolEmailDesc),
-                    Triple(AnalysisType.SCREENSHOT, Icons.Outlined.ImageSearch, strings.toolScreenshotTitle to strings.toolScreenshotDesc),
-                    Triple(AnalysisType.IDENTITY_LOGIN, Icons.Outlined.Shield, strings.toolIdentityTitle to strings.toolIdentityDesc)
+                val toolGroups = listOf(
+                    strings.toolsGroupMessagesAndCalls to listOf(
+                        Triple(AnalysisType.MESSAGE, Icons.Outlined.Message, strings.toolMessageTitle to strings.toolMessageDesc),
+                        Triple(AnalysisType.URL, Icons.Outlined.Link, strings.toolLinkTitle to strings.toolLinkDesc),
+                        Triple(AnalysisType.CALL_NUMBER, Icons.Outlined.Call, strings.toolCallTitle to strings.toolCallDesc),
+                        Triple(AnalysisType.EMAIL, Icons.Outlined.Email, strings.toolEmailTitle to strings.toolEmailDesc)
+                    ),
+                    strings.toolsGroupPaymentsAndMedia to listOf(
+                        Triple(AnalysisType.PAYMENT_UPI, Icons.Outlined.CurrencyRupee, strings.toolPaymentTitle to strings.toolPaymentDesc),
+                        Triple(AnalysisType.QR_CODE, Icons.Outlined.QrCodeScanner, strings.toolQrTitle to strings.toolQrDesc),
+                        Triple(AnalysisType.SCREENSHOT, Icons.Outlined.ImageSearch, strings.toolScreenshotTitle to strings.toolScreenshotDesc)
+                    ),
+                    strings.toolsGroupAppsAndIdentity to listOf(
+                        Triple(AnalysisType.APPLICATION_APK, Icons.Outlined.Android, strings.toolApkTitle to strings.toolApkDesc),
+                        Triple(AnalysisType.IDENTITY_LOGIN, Icons.Outlined.Shield, strings.toolIdentityTitle to strings.toolIdentityDesc)
+                    )
                 )
                 Column {
-                    tools.forEachIndexed { idx, (type, icon, labelPair) ->
-                        LrToolListItem(
-                            icon = icon,
-                            title = labelPair.first,
-                            description = labelPair.second,
-                            onClick = { onOpenTool(type) },
-                            showDivider = idx < tools.lastIndex,
-                            testTag = "home_tool_${type.name.lowercase()}"
+                    toolGroups.forEachIndexed { groupIdx, (groupTitle, tools) ->
+                        Text(
+                            text = groupTitle,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.mutedText,
+                            modifier = Modifier.padding(
+                                start = 20.dp,
+                                end = 20.dp,
+                                top = if (groupIdx == 0) 4.dp else 12.dp,
+                                bottom = 4.dp
+                            )
                         )
+                        tools.forEachIndexed { idx, (type, icon, labelPair) ->
+                            LrToolListItem(
+                                icon = icon,
+                                title = labelPair.first,
+                                description = labelPair.second,
+                                onClick = { onOpenTool(type) },
+                                showDivider = idx < tools.lastIndex || groupIdx < toolGroups.lastIndex,
+                                testTag = "home_tool_${type.name.lowercase()}"
+                            )
+                        }
                     }
                 }
                 HorizontalDivider(thickness = 1.dp, color = colors.border)

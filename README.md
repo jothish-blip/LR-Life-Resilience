@@ -10,17 +10,19 @@ LR (Life & Resilience) is a native Android Kotlin & Jetpack Compose digital safe
 
 - **Multi-Provider Firebase Authentication (`AuthRepository`, `AuthScreens`)**:
   - **Google Sign-In** (active, provisioned) via Jetpack **Credential Manager** (`GetSignInWithGoogleOption` / `GetGoogleIdOption`).
-  - **Email & Password** registration (with confirmation password validation), sign-in, password reset, account recovery workflow, and `email_verified` rule enforcement.
+  - **Email & Password** registration (CTA `"Create Account"` with confirmation password validation), sign-in, password reset, account recovery workflow, honest verification dispatch notices + non-blocking Profile/Security verification banners, and temporary reversible `AuthVerificationPolicy` dev/testing toggle (`REQUIRE_EMAIL_VERIFICATION_FOR_ACCESS = false`) preserving real `emailVerified` status.
   - **Debug-Emulator-Only Phone SMS OTP (`phone`)**: E.164 normalization (`+91` default) and cooldown timer exposed strictly when `BuildConfig.DEBUG && FirebaseProvider.isAuthEmulatorConfigured()`. Live SMS delivery is excluded under the strict zero-cost Spark policy.
   - **Explicitly Excluded**: Anonymous auth (`signInAnonymously`), mandatory MFA, Microsoft OAuth (`microsoft.com`), and Email-Link (`emailLink`) passwordless auth are completely absent.
   - **Session Security**: Revoked/disabled token verification on startup, fail-closed `ProfileLoadFailed` retry gate (never forces new onboarding on transient Firestore errors), recent-login reauthentication (`hasRecentAuthentication(300L)`), account linking/unlinking, and deterministic cache teardown on sign-out.
 - **6-Step Personalized Onboarding (`PersonalizedOnboardingScreen`)**:
-  - Captures First & Last Name, numeric **Age (18–120 years)** (`ageEligible`), Country / State / City, preferred language (`en`, `te`, `hi`), profession, optional discovery source, monochrome initials avatar preview, mandatory Privacy Acknowledgement, and optional Gemini AI consent, committed atomically via a Firestore `WriteBatch` to `users/{uid}` in Firestore.
+  - Captures First & Last Name, numeric **Age (18–120 years)** (`ageEligible`), Country / State / City, unified M3 `LrLanguageDropdown` (`en`, `te`, `hi`), profession, optional discovery source, monochrome initials avatar preview, mandatory Privacy Acknowledgement, opt-in history switch (`false` by default), and optional Gemini AI consent, committed atomically via a Firestore `WriteBatch` to `users/{uid}` in Firestore.
+- **Native UI/UX & Notifications (`HomeScreen`, `LrLanguageDropdown`, `LrNotificationsSheet`)**:
+  - Unified M3 `LrLanguageDropdown` across Welcome, Onboarding, and Profile; `HomeScreen` responsive header (`320.dp+`), unread notifications badge opening `LrNotificationsSheet` (mark-read & delete), 3 categorized Security Tool groups, and `imePadding()` + `ImeAction` flows across forms.
 - **Profile, Initials Avatar & Account Deletion (`ProfileAndAvatarScreens`, `AccountSecurityScreen`, `AccountLifecycleScreens`)**:
-  - View/edit profile details (including adult age 18–120) with `Account Overview` status (never exposing raw internal UIDs), manage linked providers & password/email updates in `AccountSecurityScreen`, and execute permanent `DELETE`-confirmed **Verified Client Recursive Account Deletion** (recent-auth gate, `DELETING` state lock, all 7 Firestore subcollections + `/users/{uid}`, Firebase Auth delete, legacy DB purge, and `terminateAndClearFirestoreCache`).
+  - View/edit profile details (including adult age 18–120) with `Account Overview` status (never exposing raw internal UIDs), manage linked providers, email verification status & password/email updates in `AccountSecurityScreen`, and execute permanent `DELETE`-confirmed **Verified Client Recursive Account Deletion** (recent-auth gate, `DELETING` state lock, all 7 Firestore subcollections + `/users/{uid}`, Firebase Auth delete, tombstoned Auth retry, legacy DB purge, and `terminateAndClearFirestoreCache`).
 - **Cloud-First UID-Isolated Storage (`CloudUserRepository`, `FirebaseProvider`)**:
   - Every authenticated user's profile, preferences, complete sanitized analyses, trusted contacts, safety checklists, consent logs, cybercrime incident drafts, and notifications live strictly under `users/{uid}/...` in named Firestore database `ai-studio-android-lr-817b442a-fef0-47ef-acc1-e9dc0bd794ad`.
-  - Configured with **`MemoryCacheSettings`** (persistent disk SQLite cache disabled) and terminated/cleared via `terminateAndClearFirestoreCache()` on sign-out or deletion so account data never lingers on device storage across logout or user switching (`key(uid)` + monotonic `sessionGeneration` + `isSameSession` coroutine guards + volatile `remember` PII inputs).
+  - Configured with **`MemoryCacheSettings`** (persistent disk SQLite cache disabled), timeout-checked `terminateAndClearFirestoreCache()` on sign-out/deletion, accurate 8-listener metadata banners, `toCreateMap` vs `toUpdateMap` immutable-timestamp separation, and paginated (`100`/page) retention pruning preserving `saved == true`.
   - Non-user device shell settings (`themeMode`, `language`) use `DevicePreferencesRepository` solely for pre-auth shell appearance.
 - **Explicit-Consent Legacy Room Migration (`LegacyRoomMigrationManager`)**:
   - For pre-cloud upgrades where `lr_safety_database.db` exists on disk, verifies ownership metadata before allowing cloud migration; **unowned legacy databases are quarantined** with `QuarantinedUnowned` (delete without uploading or keep quarantined only) to prevent cross-user data leakage on shared devices.
@@ -102,6 +104,8 @@ app/
         ├── Cycle02AuthAndCloudTest.kt     # 9 Cycle 02 validators, cloud schema, RAM avatar, legacy migration & 17006 error tests
         ├── Phase02InfrastructureTest.kt   # 5 Remote Config Spark safety, named DB, emulator guard & auth readiness tests
         ├── Phase03AuthAndSecurityTest.kt  # 8 LR-SEC-001..LR-SEC-012 Phase 03 auth, session, age, quarantine & deletion tests
+        ├── Phase04CloudSyncTest.kt        # 9 Phase 04 sync priority, FieldValue.delete() maps, pagination, opt-in & CRUD tests
+        ├── Phase05CloseoutAndUiTest.kt    # 9 Phase 05 cache teardown, resolveSnapshotBanner, toUpdateMap, UI/UX & auth policy tests
         ├── LrComposeUiTest.kt             # 5 Auth, Confirm Password, Recovery, 6-step Onboarding, Dark Home, Profile -> AccountDeletion UI tests
         ├── ExampleRobolectricTest.kt      # Context & resource sanity check
         └── ExampleUnitTest.kt
@@ -130,9 +134,9 @@ SECURITY.md
 4. **Testing & Build Verification**:
    ```bash
    ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:lintDebug --console=plain
-   FIRESTORE_EMULATOR_HOST="127.0.0.1:8085" node --test firestore.test.js
+   firebase emulators:exec --only firestore --project demo-no-project "FIRESTORE_EMULATOR_HOST='127.0.0.1:8085' node --test firestore.test.js"
    ```
-   *(Current verified status: **63/63 Android unit, Robolectric & Compose UI tests passed**, **22/22 Firestore emulator rules tests passed**, **BUILD SUCCESSFUL**, **0 Lint errors**.)*
+   *(Current verified status: **81/81 Android unit, Robolectric & Compose UI tests passed**, **29/29 Firestore emulator rules tests passed**, **BUILD SUCCESSFUL**, **0 Lint errors**.)*
 
 ---
 

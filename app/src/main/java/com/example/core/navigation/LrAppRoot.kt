@@ -56,6 +56,7 @@ import com.example.core.design.LrBottomNavigationBar
 import com.example.core.design.LrErrorState
 import com.example.core.design.LrLoadingState
 import com.example.core.design.LrNavDestination
+import com.example.core.design.LrNotificationsSheet
 import com.example.core.design.LrSecondaryButton
 import com.example.core.localization.LocalizedStrings
 import com.example.data.model.CloudOperationState
@@ -122,6 +123,7 @@ fun LrAppRoot(
     val analysesLoadError by viewModel.analysesLoadError.collectAsStateWithLifecycle()
     val savedOnlyFilter by viewModel.savedOnlyFilter.collectAsStateWithLifecycle()
     val cloudReports by viewModel.cloudReports.collectAsStateWithLifecycle()
+    val cloudNotifications by viewModel.cloudNotifications.collectAsStateWithLifecycle()
     val legacySummary by viewModel.legacySummary.collectAsStateWithLifecycle()
     val legacyMigrationResult by viewModel.legacyMigrationResult.collectAsStateWithLifecycle()
 
@@ -290,6 +292,22 @@ fun LrAppRoot(
                             summary = legacySummary!!,
                             onDeleteWithoutUploading = { viewModel.deleteLegacyDataWithoutUpload() },
                             onDismissQuarantined = { viewModel.dismissLegacyDialog() }
+                        )
+                    }
+
+                    var showNotificationsSheet by rememberSaveable { mutableStateOf(false) }
+
+                    if (showNotificationsSheet) {
+                        LrNotificationsSheet(
+                            title = strings.notificationsSection,
+                            emptyTitle = strings.notificationsEmptyTitle,
+                            emptyDescription = strings.notificationsEmptyDesc,
+                            markReadLabel = strings.notificationsMarkRead,
+                            deleteLabel = strings.notificationsDelete,
+                            notifications = cloudNotifications,
+                            onMarkRead = { viewModel.markNotificationRead(it) },
+                            onDelete = { viewModel.deleteNotification(it) },
+                            onDismiss = { showNotificationsSheet = false }
                         )
                     }
 
@@ -472,7 +490,9 @@ fun LrAppRoot(
                                                     onOpenEmergency = {
                                                         navController.navigate(SafetyRoute(initialSection = "emergency"))
                                                     },
-                                                    onOpenSettings = { navigateTopLevel("settings") }
+                                                    onOpenSettings = { navigateTopLevel("settings") },
+                                                    unreadNotificationsCount = cloudNotifications.count { !it.read },
+                                                    onOpenNotifications = { showNotificationsSheet = true }
                                                 )
                                             }
 
@@ -492,7 +512,9 @@ fun LrAppRoot(
                                                     onOpenAccountSecurity = { navController.navigate(AccountSecurityRoute) },
                                                     onSignOut = { viewModel.signOut() },
                                                     onOpenDeleteAccount = { navController.navigate(AccountDeletionRoute) },
-                                                    onBack = { navController.popBackStack() }
+                                                    onBack = { navController.popBackStack() },
+                                                    onResendVerificationEmail = { viewModel.resendVerificationEmail() },
+                                                    onCheckEmailVerified = { viewModel.checkEmailVerifiedNow() }
                                                 )
                                             }
 

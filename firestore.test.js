@@ -200,25 +200,42 @@ test("06. Cross-user write, update, and delete denial protects Alice from Bob", 
 });
 
 // Case 07
-test("07. Password-provider user with email_verified=false is denied from protected reads and writes", async () => {
+test("07. Temporary Dev Policy allows own unverified password user access while enforcing UID isolation & schema rules", async () => {
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
-    await ctx.firestore().collection("users").doc(ALICE_UID).set(validProfile(ALICE_UID));
+    const db = ctx.firestore();
+    await db.collection("users").doc(ALICE_UID).set(validProfile(ALICE_UID));
+    await db.collection("users").doc(BOB_UID).set(validProfile(BOB_UID));
   });
 
-  const unverifiedPasswordUser = testEnv.authenticatedContext(ALICE_UID, {
+  const unverifiedPasswordAlice = testEnv.authenticatedContext(ALICE_UID, {
     email: "alice@example.com",
     email_verified: false,
     firebase: { sign_in_provider: "password" },
   }).firestore();
 
-  await assertFails(unverifiedPasswordUser.collection("users").doc(ALICE_UID).get());
-  await assertFails(
-    unverifiedPasswordUser.collection("users").doc(ALICE_UID).collection("analyses").doc("a1").set(validAnalysis())
+  // Temporary Dev Policy: owner with unverified email CAN read and write strictly within own /users/{uid}
+  await assertSucceeds(unverifiedPasswordAlice.collection("users").doc(ALICE_UID).get());
+  await assertSucceeds(
+    unverifiedPasswordAlice.collection("users").doc(ALICE_UID).collection("analyses").doc("a1").set(validAnalysis())
   );
-  await assertFails(unverifiedPasswordUser.collection("users").doc(ALICE_UID).update({
-    profession: "Analyst",
-    updatedAt: safePastDate(1000),
-  }));
+  await assertSucceeds(
+    unverifiedPasswordAlice.collection("users").doc(ALICE_UID).update({
+      profession: "Analyst",
+      updatedAt: safePastDate(1000),
+    })
+  );
+
+  // Strict UID isolation still blocks cross-user reads/writes even under Temporary Dev Policy
+  await assertFails(unverifiedPasswordAlice.collection("users").doc(BOB_UID).get());
+  await assertFails(
+    unverifiedPasswordAlice.collection("users").doc(BOB_UID).update({
+      profession: "Hijacked",
+      updatedAt: safePastDate(1000),
+    })
+  );
+  await assertFails(
+    unverifiedPasswordAlice.collection("users").doc(BOB_UID).collection("analyses").doc("b1").set(validAnalysis())
+  );
 });
 
 // Case 08
@@ -803,5 +820,77 @@ test("28. Atomic consent + preference + profile batch update succeeds and oversi
   // Oversized doc ID (> 128 chars) is blocked by isValidId
   await assertFails(
     userRoot.collection("analyses").doc("x".repeat(129)).set(validAnalysis(safePastDate(1000)))
+  );
+});
+
+// Case 29
+test("29. Analysis toUpdateMap-style full update preserves immutable timestamps and retention prune query succeeds", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const userRoot = alice.collection("users").doc(ALICE_UID);
+  const createdTs = safePastDate(60_000);
+  const cutoffMs = Date.now() - 10_000;
+
+  await assertSucceeds(userRoot.set(validProfile(ALICE_UID, createdTs)));
+  await assertSucceeds(
+    userRoot.collection("analyses").doc("a_old_unsaved").set({
+      ...validAnalysis(createdTs),
+      analysisTimestamp: cutoffMs - 5_000,
+      saved: false,
+    })
+  );
+  await assertSucceeds(
+    userRoot.collection("analyses").doc("a_old_saved").set({
+      ...validAnalysis(createdTs),
+      analysisTimestamp: cutoffMs - 5_000,
+      saved: true,
+    })
+  );
+
+  // Full toUpdateMap()-style update omits createdAt and analysisTimestamp and preserves immutability
+  await assertSucceeds(
+    userRoot.collection("analyses").doc("a_old_unsaved").update({
+      contentType: "MESSAGE",
+      sanitizedTitle: "Updated KYC alert title",
+      assessment: "HIGH_RISK",
+      threatCategories: ["Phishing"],
+      summary: "Updated sanitized summary after re-analysis.",
+      whyItMatters: "Account takeover prevention.",
+      observedIndicators: ["Urgency language"],
+      inferredIndicators: ["Impersonation pattern"],
+      recommendedActions: ["Ignore and report"],
+      verificationSteps: ["Verify via official app"],
+      limitations: ["Offline deterministic check"],
+      evidenceSources: ["LR local heuristic engine"],
+      extractedArtifacts: ["https://example.invalid/[REDACTED]"],
+      technicalDetails: "Redacted metadata",
+      processingMode: "LOCAL_ONLY",
+      saved: true,
+      syncStatus: "SYNCED",
+      schemaVersion: 1,
+      updatedAt: safePastDate(1000),
+    })
+  );
+
+  // Prune-mirrored compound query (saved == false && analysisTimestamp < cutoff) succeeds for owner and fails for Bob
+  await assertSucceeds(
+    userRoot
+      .collection("analyses")
+      .where("saved", "==", false)
+      .where("analysisTimestamp", "<", cutoffMs)
+      .orderBy("analysisTimestamp", "desc")
+      .limit(100)
+      .get()
+  );
+  await assertFails(
+    bob
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("analyses")
+      .where("saved", "==", false)
+      .where("analysisTimestamp", "<", cutoffMs)
+      .orderBy("analysisTimestamp", "desc")
+      .limit(100)
+      .get()
   );
 });

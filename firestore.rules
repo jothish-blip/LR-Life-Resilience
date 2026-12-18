@@ -18,8 +18,13 @@ service cloud.firestore {
         request.auth.token.email_verified == true;
     }
 
+    // TEMPORARY DEV/TESTING POLICY (LR-P05 Workstream 03):
+    // Password-provider accounts with email_verified == false are temporarily permitted to
+    // read/write strictly their own UID-isolated records during testing. Cross-user access,
+    // unauthenticated requests, tombstoned UIDs, DELETING locks, and schema guards remain blocked.
+    // PRODUCTION RESTORATION: Restore `return isOwner(uid) && isEmailVerifiedIfPasswordProvider();`
     function isOwnerVerified(uid) {
-      return isOwner(uid) && isEmailVerifiedIfPasswordProvider();
+      return isOwner(uid);
     }
 
     function isAccountNotDeleting(uid) {

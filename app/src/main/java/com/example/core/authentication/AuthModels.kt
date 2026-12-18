@@ -55,7 +55,11 @@ sealed interface AuthSessionState {
 }
 
 sealed interface AuthOperationOutcome {
-    data class Success(val user: AuthUserSummary) : AuthOperationOutcome
+    data class Success(
+        val user: AuthUserSummary,
+        val verificationEmailSent: Boolean? = null,
+        val verificationDispatchNotice: String? = null
+    ) : AuthOperationOutcome
     data object VerificationCodeSent : AuthOperationOutcome
     data object VerificationEmailSent : AuthOperationOutcome
     data object Cancelled : AuthOperationOutcome
@@ -65,6 +69,36 @@ sealed interface AuthOperationOutcome {
         val userMessage: String,
         val requiresConsoleActivation: Boolean = false
     ) : AuthOperationOutcome
+}
+
+/**
+ * TEMPORARY DEVELOPMENT / TESTING AUTHENTICATION POLICY (LR-P05 Workstream 03).
+ *
+ * Allows newly created and existing Email & Password users with `emailVerified == false`
+ * to proceed through Personalized Onboarding and use the application during development/testing.
+ *
+ * Preserved security guarantees:
+ * - Genuine Firebase `user.emailVerified` status is never forged or marked verified client-side.
+ * - Strict Firebase UID ownership (`isOwner(uid)`), tombstones, and schema checks remain enforced.
+ *
+ * PRODUCTION RESTORATION:
+ * 1. Set `REQUIRE_EMAIL_VERIFICATION_FOR_ACCESS = true` here.
+ * 2. Restore `isOwner(uid) && isEmailVerifiedIfPasswordProvider()` in `/firestore.rules`.
+ */
+object AuthVerificationPolicy {
+    const val REQUIRE_EMAIL_VERIFICATION_FOR_ACCESS: Boolean = false
+    const val IS_TEMPORARY_UNVERIFIED_EMAIL_POLICY: Boolean = !REQUIRE_EMAIL_VERIFICATION_FOR_ACCESS
+
+    fun shouldBlockUnverifiedPasswordUser(user: AuthUserSummary): Boolean {
+        if (!REQUIRE_EMAIL_VERIFICATION_FOR_ACCESS) return false
+        return user.linkedProviderIds == listOf("password") && !user.emailVerified
+    }
+
+    fun shouldAllowUnverifiedPasswordAccess(user: AuthUserSummary): Boolean {
+        return !REQUIRE_EMAIL_VERIFICATION_FOR_ACCESS &&
+            user.linkedProviderIds == listOf("password") &&
+            !user.emailVerified
+    }
 }
 
 object AuthValidators {

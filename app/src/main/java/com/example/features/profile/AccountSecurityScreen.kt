@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,6 +25,7 @@ import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.MarkEmailRead
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
@@ -332,6 +334,7 @@ fun AccountSecurityScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .imePadding()
                     .verticalScroll(rememberScrollState())
                     .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -353,6 +356,79 @@ fun AccountSecurityScreen(
                         retryLabel = "Dismiss",
                         onRetry = { errorBanner = null }
                     )
+                }
+
+                if (!user.email.isNullOrBlank() && !user.emailVerified) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = colors.secondaryBackground,
+                        border = BorderStroke(1.dp, colors.border),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("security_verification_pending_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.MarkEmailRead,
+                                    contentDescription = null,
+                                    tint = colors.primaryText
+                                )
+                                Text(
+                                    text = strings.emailVerificationPendingTitle,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = colors.primaryText
+                                )
+                            }
+                            Text(
+                                text = strings.emailVerificationPendingBody,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.secondaryText
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                LrSecondaryButton(
+                                    text = strings.resendVerificationLabel,
+                                    onClick = {
+                                        scope.launch {
+                                            handleOutcome(
+                                                authRepository.resendEmailVerification(),
+                                                "Verification link sent. Open your inbox to confirm."
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    testTag = "security_resend_verification_button"
+                                )
+                                LrSecondaryButton(
+                                    text = strings.checkVerificationLabel,
+                                    onClick = {
+                                        scope.launch {
+                                            val res = authRepository.refreshUserVerificationStatus()
+                                            if (res is AuthOperationOutcome.Success) {
+                                                errorBanner = null
+                                                statusBanner = if (res.user.emailVerified) {
+                                                    "Email address verified."
+                                                } else {
+                                                    "Email is still pending verification. Open the link in your inbox, then check again."
+                                                }
+                                                onRefreshUserSession()
+                                            } else {
+                                                handleOutcome(res, "Verification status updated.")
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    testTag = "security_check_verified_button"
+                                )
+                            }
+                        }
+                    }
                 }
 
                 Text(
