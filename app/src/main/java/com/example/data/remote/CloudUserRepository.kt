@@ -32,6 +32,7 @@ import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
@@ -268,14 +269,8 @@ class CloudUserRepository(private val appContext: Context) {
             }
 
     suspend fun savePreferences(uid: String, prefs: CloudUserPreferences): Result<Unit> {
-        return try {
+        return retryTransientCloudOp(OperationType.WRITE, "users/$uid/preferences/main") {
             prefsDoc(uid).set(prefs.toWriteMap()).awaitResult()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            FirebaseProvider.handleFirestoreError(e, OperationType.WRITE, "users/$uid/preferences/main")
-            Result.failure(e)
         }
     }
 
@@ -445,43 +440,31 @@ class CloudUserRepository(private val appContext: Context) {
 
     /**
      * Separates initial creation from subsequent updates so immutable fields (`createdAt`,
-     * `analysisTimestamp`) and document IDs are never overwritten when saving the same analysisId again.
+     * `analysisTimestamp`) and document IDs are never overwritten when saving or retrying the same analysisId.
+     * Uses bounded exponential backoff for transient network/unavailable errors without duplicating documents.
      */
     suspend fun saveAnalysis(uid: String, result: AnalysisResult): Result<Unit> {
-        if (result.analysisId.isBlank()) {
-            return createAnalysis(uid, result)
-        }
-        return try {
-            val docRef = analysesCol(uid).document(result.analysisId)
+        val docId = result.analysisId.ifBlank { UUID.randomUUID().toString() }
+        val normalized = if (result.analysisId == docId) result else result.copy(analysisId = docId)
+        return retryTransientCloudOp(OperationType.WRITE, "users/$uid/analyses/$docId") {
+            val docRef = analysesCol(uid).document(docId)
             val existingSnap = docRef.get(Source.SERVER).awaitResult()
             if (existingSnap.exists()) {
-                docRef.update(CloudAnalysisRecord.toUpdateMap(result)).awaitResult()
+                docRef.update(CloudAnalysisRecord.toUpdateMap(normalized)).awaitResult()
             } else {
-                docRef.set(CloudAnalysisRecord.toCreateMap(result)).awaitResult()
+                docRef.set(CloudAnalysisRecord.toCreateMap(normalized)).awaitResult()
             }
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            FirebaseProvider.handleFirestoreError(e, OperationType.WRITE, "users/$uid/analyses/${result.analysisId}")
-            Result.failure(e)
         }
     }
 
     suspend fun toggleAnalysisSaved(uid: String, analysisId: String, saved: Boolean): Result<Unit> {
-        return try {
+        return retryTransientCloudOp(OperationType.WRITE, "users/$uid/analyses/$analysisId") {
             analysesCol(uid).document(analysisId).update(
                 mapOf(
                     "saved" to saved,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).awaitResult()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            FirebaseProvider.handleFirestoreError(e, OperationType.WRITE, "users/$uid/analyses/$analysisId")
-            Result.failure(e)
         }
     }
 
@@ -964,6 +947,45 @@ class CloudUserRepository(private val appContext: Context) {
         } catch (e: Exception) {
             FirebaseProvider.handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
+        }
+    }
+
+    internal suspend fun <T> retryTransientCloudOp(
+        operation: OperationType,
+        path: String,
+        maxRetries: Int = 2,
+        initialBackoffMs: Long = 150L,
+        block: suspend () -> T
+    ): Result<T> {
+        var attempt = 0
+        var backoff = initialBackoffMs
+        while (true) {
+            try {
+                return Result.success(block())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val transient = isTransientCloudError(e)
+                if (!transient || attempt >= maxRetries) {
+                    FirebaseProvider.handleFirestoreError(e, operation, path)
+                    return Result.failure(e)
+                }
+                attempt++
+                delay(backoff)
+                backoff = (backoff * 2).coerceAtMost(1_000L)
+            }
+        }
+    }
+
+    private fun isTransientCloudError(error: Throwable): Boolean {
+        val fsErr = extractFirestoreException(error)
+        return when (fsErr?.code) {
+            FirebaseFirestoreException.Code.UNAVAILABLE,
+            FirebaseFirestoreException.Code.DEADLINE_EXCEEDED,
+            FirebaseFirestoreException.Code.ABORTED,
+            FirebaseFirestoreException.Code.RESOURCE_EXHAUSTED -> true
+            else -> error is com.google.firebase.FirebaseNetworkException ||
+                error.cause is com.google.firebase.FirebaseNetworkException
         }
     }
 

@@ -81,7 +81,8 @@ fun ActivityScreen(
     onLoadMore: () -> Unit = {},
     onRetryLoadMore: () -> Unit = {},
     operationBanner: String? = null,
-    onDismissOperationBanner: () -> Unit = {}
+    onDismissOperationBanner: () -> Unit = {},
+    maskContactIdentifiers: Boolean = true
 ) {
     val colors = LocalLrColors.current
     val context = LocalContext.current
@@ -169,7 +170,7 @@ fun ActivityScreen(
                     if (records.isNotEmpty()) {
                         IconButton(onClick = {
                             val exportText = filtered.joinToString("\n\n---\n\n") {
-                                ShareHelper.formatSanitizedResultForShare(it)
+                                ShareHelper.formatSanitizedResultForShare(it, maskContactIdentifiers)
                             }
                             ShareHelper.shareSanitizedText(
                                 context,

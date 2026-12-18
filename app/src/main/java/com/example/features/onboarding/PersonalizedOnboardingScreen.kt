@@ -461,12 +461,12 @@ fun PersonalizedOnboardingScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "Optional Gemini AI-assisted explanations",
+                                        text = "Optional AI-assisted explanations",
                                         style = MaterialTheme.typography.titleSmall,
                                         color = colors.primaryText
                                     )
                                     Text(
-                                        text = "Separate consent: only masked, redacted text is sent when enabled. You can toggle anytime.",
+                                        text = "Separate consent: only masked, redacted text is sent to our external AI safety service when enabled. You can toggle anytime.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.secondaryText
                                     )

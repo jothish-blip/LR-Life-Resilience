@@ -26,21 +26,20 @@ LR (Life & Resilience) is a native Android Kotlin & Jetpack Compose digital safe
   - Non-user device shell settings (`themeMode`, `language`) use `DevicePreferencesRepository` solely for pre-auth shell appearance.
 - **Explicit-Consent Legacy Room Migration (`LegacyRoomMigrationManager`)**:
   - For pre-cloud upgrades where `lr_safety_database.db` exists on disk, verifies ownership metadata before allowing cloud migration; **unowned legacy databases are quarantined** with `QuarantinedUnowned` (delete without uploading or keep quarantined only) to prevent cross-user data leakage on shared devices.
-- **Universal Analyze Hub (`AnalyzeScreen`)**: Auto-detects content type (Message, URL, Phone, UPI/Payment, Email, QR Payload) and routes to dedicated deterministic analyzers, plus direct entry points for **QR Scanner**, **App/APK Inspector**, **Screenshot OCR**, and **Account Check**.
-- **Deterministic On-Device Analyzers**:
+- **Universal Analyze Hub & Encrypted Local Drafts (`AnalyzeScreen`, `AnalysisDraftStore`)**: Auto-detects content type (Message, URL, Phone, UPI/Payment, Email, QR Payload) and routes to dedicated deterministic analyzers, plus direct entry points for **QR Scanner**, **App/APK Inspector**, **Screenshot OCR**, and **Account Check**. Unfinished drafts are encrypted locally per UID & `AnalysisType` using fail-closed Android Keystore AES-256-GCM (`AnalysisDraftStore`, flushed on `ON_STOP`), never synced to Firestore, with explicit Resume / Replace / Discard recovery banners.
+- **Deterministic On-Device Analyzers & SSRF-Safe Web Cues**:
   - **Messages & Social Engineering (`MessageAnalyzer`)**: Detects digital arrest scams, fake KYC/electricity/challan notices, OTP/PIN phishing, courier traps, impersonation, urgency manipulation, and Unicode/Indic digit normalization.
-  - **URLs & Links (`UrlAnalyzer`)**: Checks IP-literal hosts, localhost/private-network targets, `http://` cleartext, IDN/punycode & host-only non-ASCII homograph lookalikes, typosquatted Indian banks/UPI/gov portals, URL shorteners, tracking/secret query parameters, APK download traps, and non-HTTPS schemes.
+  - **URLs & Links (`UrlAnalyzer` + `UrlContentInspector`)**: Checks IP-literal hosts, localhost/private-network targets, `http://` cleartext, IDN/punycode & host-only non-ASCII homograph lookalikes, typosquatted Indian banks/UPI/gov portals, URL shorteners, tracking/secret query parameters, APK download traps, and non-HTTPS schemes, plus optional bounded (`128 KB`, `2.5s`, max 3 redirects) SSRF-safe HTTP cue inspection blocking RFC1918/loopback/metadata IPs on every hop.
   - **Phone Numbers & Calls (`CallAnalyzer`)**: Flags call-forwarding USSD dial traps (`*401*`, `*21*`), digital arrest impersonation, international VoIP prefixes pretending to be Indian authorities, and toll-free/IVR spoofing.
   - **UPI & Payment Requests (`PaymentAnalyzer`)**: Parses `upi://pay` URIs, distinguishes **Pay** vs. **Collect** intent, checks amount/merchant VPA (`pn`, `pa`, `am`, `mode`, `mc`), and warns that UPI PIN is **only** for sending money, never receiving.
   - **Email Security (`EmailAnalyzer`)**: Parses user-pasted raw headers for SPF, DKIM, and DMARC status (explicitly noting pasted headers are unverified text without live DNS lookups), `Reply-To` / `Return-Path` mismatches, and attachment traps.
   - **QR Code Inspection (`QrAnalyzer` + `QrScannerScreen`)**: Decodes live CameraX camera frames or Photo Picker images with ML Kit Barcode Scanning **without automatically opening URLs or UPI apps**.
   - **Installed App & APK Inspection (`ApkAnalyzer` + `ApkInspectorScreen`)**: Inspects installed packages and `content://` picked `.apk` streams (validating ZIP `PK\x03\x04` headers, enforcing a 150 MB size cap, and purging temporary cache artifacts) via `PackageManager`.
-  - **Screenshot OCR (`OcrAndImageHelper`)**: Runs on-device ML Kit Text Recognition on Photo Picker `content://` images with bounded bitmap dimensions (`12,000 px` / `50M` pixels) and routes extracted text into the universal analysis pipeline.
+  - **Screenshot OCR (`OcrAndImageHelper`)**: Runs on-device ML Kit Text Recognition & QR scanning in parallel on bounded `RGB_565` (`1280px`) Photo Picker `content://` bitmaps, flags and masks exposed API keys/PEM private keys/OTPs before storage or external AI calls, and cleans up ML Kit recognizers explicitly.
   - **Identity & Breach Guidance (`IdentityAnalyzer` + `IdentitySafetyScreen`)**: Evaluates exposure context and guides password hygiene, 2FA, SIM-lock, and WhatsApp/UPI/email hardening checklists.
-- **Optional Cloud AI Enhancement (`GeminiSafetyEngine`)**: Uses **Firebase AI Logic (`Firebase.ai`)** (`gemini-4-hydrogen` primary, `gemini-3.5-flash-lite` fallback) gated by **Firebase App Check**, explicit consent (enforcing `_cloudPreferencesLoaded` before persisting or unlocking cloud AI), network/local-only checks, **6-policy PII redaction (`SensitiveDataRedactor`)**, `<untrusted_input>` prompt isolation, and a **reviewable masked submission modal** whenever sensitive items are detected.
-- **Activity History (`ActivityScreen`)**: Live cloud-synced history with search, category/risk filters, saved/pinned toggle, expandable cards, single/bulk deletion, and redacted JSON export.
-- **Safety Center, Reporting & Trusted Contacts**: Emergency playbooks with Android Text-to-Speech, **1930** / `cybercrime.gov.in` / `sancharsaathi.gov.in` guided reporting (available pre-auth as emergency helpline and cloud-synced draft tracking post-auth), and cloud-scoped Trusted Contacts.
-- **Trilingual Localization (`LocalizedStrings`) & Attack Lab (`AttackLabScreen`)**: Instant switching across **English**, **Telugu (`తెలుగు`)**, and **Hindi (`हिन्दी`)**, plus synthetic scam demonstration payloads.
+- **Provider-Independent AI Orchestration (`ResilientAiOrchestrator`, `GeminiSafetyEngine`)**: Progressive `< 1s` deterministic result emission followed by non-blocking contextual AI refinement (`6s` primary / `3.5s` fallback budgets) with duplicate-request suppression, sliding-window rate limiting, circuit breaker, bounded retry/failover, P50/P95 numeric telemetry, **Firebase App Check** gating, explicit consent, **6-policy PII/PEM/API-key redaction (`SensitiveDataRedactor`)**, `<untrusted_input>` prompt isolation, and a reviewable masked submission modal.
+- **Redesigned 8-Section Assessment Result (`AnalysisResultScreen`)**: Controlled Light/Dark accessible semantic severity hero card (Red/Orange/Green/Grey + icons + bold status), **Priority Actions**, **What You Should Avoid**, grouped **Observed vs Deterministic vs AI-Assisted vs Unverified Assumptions**, **Why It Matters**, **Verification Steps**, expandable **Evidence Provenance & Stage Timings**, manual **Retry cloud save** for failed/offline syncs, **Report incorrect assessment** feedback, and **Mask contact info in exports** toggle support.
+- **Activity History (`ActivityScreen`) & Notifications (`LrNotificationHelper`)**: Live cloud-synced history with bounded transient retries, search, category/risk filters, saved/pinned toggle, expandable cards, single/bulk deletion, and redacted export; 3 notification channels with deep-link `PendingIntent` navigation, Android 13+ permission rationale, and WorkManager periodic reminder lifecycle cleanup on sign-out/deletion.
 
 ---
 
@@ -107,6 +106,7 @@ app/
         ├── Phase04CloudSyncTest.kt        # 9 Phase 04 sync priority, FieldValue.delete() maps, pagination, opt-in & CRUD tests
         ├── Phase05CloseoutAndUiTest.kt    # 9 Phase 05 cache teardown, resolveSnapshotBanner, toUpdateMap, UI/UX & auth policy tests
         ├── LrComposeUiTest.kt             # 5 Auth, Confirm Password, Recovery, 6-step Onboarding, Dark Home, Profile -> AccountDeletion UI tests
+        ├── EnhancementAndReliabilityTest.kt # 13 DraftStore, AI orchestrator failover/circuit/rate-limit, SSRF, P50/P95 benchmarks, Notifications, Nav & w320dp/w411dp UI tests
         ├── ExampleRobolectricTest.kt      # Context & resource sanity check
         └── ExampleUnitTest.kt
 docs/                                      # Architecture, security, Firebase, auth, cloud sync, manual test guide & phase reports
@@ -136,7 +136,7 @@ SECURITY.md
    ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:lintDebug --console=plain
    firebase emulators:exec --only firestore --project demo-no-project "FIRESTORE_EMULATOR_HOST='127.0.0.1:8085' node --test firestore.test.js"
    ```
-   *(Current verified status: **81/81 Android unit, Robolectric & Compose UI tests passed**, **29/29 Firestore emulator rules tests passed**, **BUILD SUCCESSFUL**, **0 Lint errors**.)*
+   *(Current verified status: **94/94 Android unit, Robolectric, benchmark & Compose UI tests passed**, **29/29 Firestore emulator rules tests passed**, **BUILD SUCCESSFUL**, **0 Lint errors**.)*
 
 ---
 

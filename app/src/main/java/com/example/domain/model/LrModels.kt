@@ -41,6 +41,16 @@ enum class SyncStatus {
 }
 
 @Serializable
+data class AnalysisStageTimings(
+    val validationMs: Long = 0L,
+    val deterministicMs: Long = 0L,
+    val urlInspectionMs: Long = 0L,
+    val ocrMs: Long = 0L,
+    val aiMs: Long = 0L,
+    val totalMs: Long = 0L
+)
+
+@Serializable
 data class AnalysisResult(
     val analysisId: String,
     val contentType: AnalysisType,
@@ -61,7 +71,11 @@ data class AnalysisResult(
     val analysisTimestamp: Long,
     val isSaved: Boolean = false,
     val syncStatus: SyncStatus = SyncStatus.LOCAL_ONLY,
-    val updatedAt: Long = analysisTimestamp
+    val updatedAt: Long = analysisTimestamp,
+    val aiAssistedInsights: List<String> = emptyList(),
+    val unverifiedAssumptions: List<String> = emptyList(),
+    val completionStatus: String = "COMPLETE",
+    val stageTimings: AnalysisStageTimings? = null
 )
 
 @Serializable

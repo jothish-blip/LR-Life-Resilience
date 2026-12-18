@@ -24,3 +24,12 @@ debug.keystore
 *-debug.log
 functions/node_modules/
 functions/lib/
+.build-outputs/
+**/build/
+*.apk
+*.aab
+debug.keystore.base64
+.aistudio/
+.antigravity/
+.vscode/
+

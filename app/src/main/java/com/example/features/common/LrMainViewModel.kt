@@ -3,6 +3,7 @@ package com.example.features.common
 import android.app.Application
 import android.content.Context
 import android.net.Uri
+import androidx.annotation.VisibleForTesting
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -15,6 +16,10 @@ import com.example.core.authentication.AuthVerificationPolicy
 import com.example.core.authentication.PhoneCodeStartResult
 import com.example.core.common.ConnectivityHelper
 import com.example.core.common.LrNotificationHelper
+import com.example.core.drafts.AnalysisDraft
+import com.example.core.drafts.AnalysisDraftStore
+import com.example.core.drafts.DraftLoadResult
+import com.example.core.drafts.DraftSaveResult
 import com.example.core.firebase.FirebaseProvider
 import com.example.core.firebase.RemoteConfigHelper
 import com.example.core.firebase.RemoteConfigSnapshot
@@ -46,6 +51,7 @@ import com.example.domain.model.AnalysisInputRequest
 import com.example.domain.model.AnalysisResult
 import com.example.domain.model.AnalysisType
 import com.example.domain.model.ApkInspectionMetadata
+import com.example.domain.model.AssessmentLevel
 import com.example.domain.model.ConsentRecord
 import com.example.domain.model.SyncStatus
 import com.example.domain.model.TrustedContact
@@ -78,7 +84,8 @@ sealed interface AnalysisUiState {
         val aiErrorBanner: String? = null,
         val redactedTypes: List<String> = emptyList(),
         val cloudSaveError: String? = null,
-        val cloudSavedConfirmed: Boolean = false
+        val cloudSavedConfirmed: Boolean = false,
+        val isAiEnhancementInProgress: Boolean = false
     ) : AnalysisUiState
     data class Error(val message: String) : AnalysisUiState
 }
@@ -118,11 +125,20 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
     val photoManager = ProfilePhotoManager(application.applicationContext)
     private val legacyMigrationManager = LegacyRoomMigrationManager(application.applicationContext, cloudRepo)
     private val geminiEngine = GeminiSafetyEngine()
+    private var draftStore = AnalysisDraftStore(application.applicationContext)
+
+    @VisibleForTesting
+    internal fun setDraftStoreForTest(store: AnalysisDraftStore) {
+        draftStore = store
+    }
 
     @Volatile
     private var lastAnalysisSaveError: String? = null
     @Volatile
     private var lastAnalysisSaveConfirmed: Boolean = false
+
+    private val pendingCloudRetryMap = ConcurrentHashMap<String, AnalysisResult>()
+    private val transientRawRequestByAnalysisId = ConcurrentHashMap<String, AnalysisInputRequest>()
 
     private val coordinator = UniversalAnalysisCoordinator(
         context = application.applicationContext,
@@ -273,6 +289,12 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
     private val _savedOnlyFilter = MutableStateFlow(false)
     val savedOnlyFilter: StateFlow<Boolean> = _savedOnlyFilter.asStateFlow()
 
+    private val _draftsByType = MutableStateFlow<Map<AnalysisType, AnalysisDraft>>(emptyMap())
+    val draftsByType: StateFlow<Map<AnalysisType, AnalysisDraft>> = _draftsByType.asStateFlow()
+
+    private val _draftStorageNotice = MutableStateFlow<String?>(null)
+    val draftStorageNotice: StateFlow<String?> = _draftStorageNotice.asStateFlow()
+
     val remoteConfig: StateFlow<RemoteConfigSnapshot> = RemoteConfigHelper.snapshot
 
     private var activeAnalysisJob: Job? = null
@@ -331,8 +353,9 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         if (!ConnectivityHelper.isOnline(appContext)) {
-            val offlineMsg = "You are offline. Analysis ran locally and was not saved to cloud."
+            val offlineMsg = "You are offline. Analysis ran locally and is waiting to sync when online."
             lastAnalysisSaveError = offlineMsg
+            pendingCloudRetryMap[sanitizedResult.analysisId] = sanitizedResult.copy(syncStatus = SyncStatus.RETRY_REQUIRED)
             _cloudOperationState.value = CloudOperationState.NetworkUnavailable(offlineMsg)
             return
         }
@@ -351,6 +374,7 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
             .onSuccess {
                 lastAnalysisSaveConfirmed = true
                 lastAnalysisSaveError = null
+                pendingCloudRetryMap.remove(sanitizedResult.analysisId)
             }
             .onFailure { err ->
                 val opState = cloudRepo.toOperationFailureState(err, "Could not save analysis record to cloud.")
@@ -362,6 +386,7 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
                     else -> "Could not save analysis record to cloud."
                 }
                 lastAnalysisSaveError = msg
+                pendingCloudRetryMap[sanitizedResult.analysisId] = sanitizedResult.copy(syncStatus = SyncStatus.RETRY_REQUIRED)
                 _cloudOperationState.value = opState
             }
     }
@@ -524,6 +549,7 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
             val res = authRepository.deleteCurrentAuthUser()
             if (res.isSuccess) {
                 withContext(NonCancellable) {
+                    runCatching { draftStore.clearAccountDrafts(state.user.uid) }
                     teardownAccountScope()
                     val cacheRes = FirebaseProvider.terminateAndClearFirestoreCache(appContext)
                     authRepository.signOutCompletely()
@@ -554,6 +580,23 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
     private fun attachAccountScopedListeners(user: AuthUserSummary, gen: Long) {
         val uid = user.uid
         fun isCurrentSession(): Boolean = isSameSession(uid, gen)
+
+        sessionJobs += viewModelScope.launch(Dispatchers.IO) {
+            when (val loaded = draftStore.loadDrafts(uid)) {
+                is DraftLoadResult.Loaded -> {
+                    if (isCurrentSession()) {
+                        _draftsByType.value = loaded.drafts
+                        _draftStorageNotice.value = null
+                    }
+                }
+                is DraftLoadResult.Failure -> {
+                    if (isCurrentSession()) {
+                        _draftsByType.value = emptyMap()
+                        _draftStorageNotice.value = loaded.reason
+                    }
+                }
+            }
+        }
 
         sessionJobs += viewModelScope.launch {
             cloudRepo.observeUserProfile(uid).collect { state ->
@@ -597,6 +640,10 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
                             _preferences.value = domainPrefs
                             devicePrefsRepo.setThemeMode(domainPrefs.themeMode)
                             devicePrefsRepo.setLanguage(domainPrefs.language)
+                            LrNotificationHelper.scheduleSafetyReminder(
+                                appContext,
+                                domainPrefs.notificationsEnabled && domainPrefs.safetyRemindersEnabled
+                            )
                             if (!hasRunSessionRetentionPrune && !isRetentionPruneInFlight) {
                                 isRetentionPruneInFlight = true
                                 cloudRepo.pruneExpiredAnalyses(uid, domainPrefs.dataRetentionDays)
@@ -834,6 +881,10 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
         _isSavingOnboarding.value = false
         _accountDeletionStatus.value = AccountDeletionStatus.Idle
         _analysisState.value = AnalysisUiState.Idle
+        _draftsByType.value = emptyMap()
+        _draftStorageNotice.value = null
+        pendingCloudRetryMap.clear()
+        transientRawRequestByAnalysisId.clear()
         clearOcrState()
         clearQrOcrState()
         photoManager.clearInMemoryCache()
@@ -1341,6 +1392,7 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
             _accountDeletionStatus.value = AccountDeletionStatus.Running("4/4 Clearing memory caches & signing out...")
             withContext(NonCancellable) {
                 runCatching { legacyMigrationManager.deleteLegacyWithoutUpload() }
+                runCatching { draftStore.clearAccountDrafts(uid) }
                 teardownAccountScope()
                 FirebaseProvider.terminateAndClearFirestoreCache(appContext)
                 authRepository.signOutCompletely()
@@ -1365,6 +1417,67 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    // ---- Encrypted Local Draft Management (Per-UID, Device-Only) ----
+
+    fun saveDraft(
+        analysisType: AnalysisType,
+        primaryInput: String,
+        secondaryInput: String = "",
+        headersInput: String = "",
+        reviewedOcrText: String = ""
+    ) {
+        val uid = activeUid ?: return
+        val gen = sessionGeneration.get()
+        if (!isSameSession(uid, gen) || isAccountDeletingOrTombstoned()) return
+
+        val draft = AnalysisDraft(
+            analysisType = analysisType,
+            primaryInput = primaryInput,
+            secondaryInput = secondaryInput,
+            headersInput = headersInput,
+            reviewedOcrText = reviewedOcrText,
+            updatedAt = System.currentTimeMillis()
+        )
+        _draftsByType.value = if (draft.hasContent()) {
+            _draftsByType.value + (analysisType to draft)
+        } else {
+            _draftsByType.value - analysisType
+        }
+
+        viewModelScope.launch(NonCancellable + Dispatchers.IO) {
+            if (!isSameSession(uid, gen)) return@launch
+            when (val res = draftStore.upsertDraft(uid, draft)) {
+                DraftSaveResult.Saved -> {
+                    if (isSameSession(uid, gen)) _draftStorageNotice.value = null
+                }
+                DraftSaveResult.Cleared -> {
+                    if (isSameSession(uid, gen)) _draftStorageNotice.value = null
+                }
+                is DraftSaveResult.EncryptionUnavailable -> {
+                    if (isSameSession(uid, gen)) {
+                        _draftStorageNotice.value =
+                            "Device keystore unavailable for encrypted draft storage (${res.reason}). Draft remains in memory only."
+                    }
+                }
+            }
+        }
+    }
+
+    fun discardDraft(analysisType: AnalysisType) {
+        val uid = activeUid
+        val gen = sessionGeneration.get()
+        _draftsByType.value = _draftsByType.value - analysisType
+        if (uid.isNullOrBlank()) return
+        viewModelScope.launch(NonCancellable + Dispatchers.IO) {
+            if (!isSameSession(uid, gen)) return@launch
+            draftStore.deleteDraft(uid, analysisType)
+        }
+    }
+
+    fun dismissDraftStorageNotice() {
+        _draftStorageNotice.value = null
+    }
+
     // ---- Analysis, Activity, Contacts, Checklists & Preferences (Cloud-First) ----
 
     fun runAnalysis(
@@ -1384,6 +1497,7 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
             _analysisState.value = AnalysisUiState.Loading
             lastAnalysisSaveError = null
             lastAnalysisSaveConfirmed = false
+            var navigatedPreliminary = false
             try {
                 val currentPrefs = _preferences.value
                 val request = AnalysisInputRequest(
@@ -1399,8 +1513,29 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
                     redactSensitiveData = currentPrefs.redactSensitiveInfo,
                     languageCode = currentPrefs.language.code
                 )
-                val outcome = coordinator.runAnalysis(request, currentPrefs)
+                val expectOnlineContextual = !request.forceLocalOnly &&
+                    !request.localOnlyMode &&
+                    request.aiConsentGranted &&
+                    ConnectivityHelper.isOnline(appContext)
+
+                val outcome = coordinator.runAnalysis(
+                    request = request,
+                    prefs = currentPrefs,
+                    onPreliminaryResult = { prelim ->
+                        if (isSameSession(originUid, originGen) && expectOnlineContextual && !navigatedPreliminary) {
+                            navigatedPreliminary = true
+                            transientRawRequestByAnalysisId[prelim.analysisId] = request
+                            _selectedResult.value = prelim
+                            _analysisState.value = AnalysisUiState.Success(
+                                result = prelim,
+                                isAiEnhancementInProgress = true
+                            )
+                            onComplete(prelim)
+                        }
+                    }
+                )
                 if (!isSameSession(originUid, originGen)) return@launch
+
                 val saveErr = lastAnalysisSaveError
                 val saveConfirmed = lastAnalysisSaveConfirmed
                 val adjustedResult = when {
@@ -1408,24 +1543,32 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
                     saveConfirmed -> outcome.result.copy(syncStatus = SyncStatus.SYNCED)
                     else -> outcome.result.copy(syncStatus = SyncStatus.LOCAL_ONLY)
                 }
+                transientRawRequestByAnalysisId[adjustedResult.analysisId] = request
                 _selectedResult.value = adjustedResult
                 _analysisState.value = AnalysisUiState.Success(
                     result = adjustedResult,
                     aiErrorBanner = outcome.aiErrorBanner,
                     redactedTypes = outcome.redactedFieldsNotice,
                     cloudSaveError = saveErr,
-                    cloudSavedConfirmed = saveConfirmed
+                    cloudSavedConfirmed = saveConfirmed,
+                    isAiEnhancementInProgress = false
                 )
+
+                // Clear draft for both requested type and resolved type upon successful completion
+                discardDraft(adjustedResult.contentType)
+                if (contentType != null && contentType != adjustedResult.contentType) {
+                    discardDraft(contentType)
+                }
+
                 if (currentPrefs.notificationsEnabled && currentPrefs.analysisNotificationsEnabled) {
-                    LrNotificationHelper.postNotification(
+                    LrNotificationHelper.postAnalysisNotification(
                         context = appContext,
-                        channelId = LrNotificationHelper.CHANNEL_ANALYSIS,
-                        notificationId = 2001,
-                        title = "LR Analysis Complete",
-                        body = "${adjustedResult.sanitizedTitle}: ${adjustedResult.assessment.name.replace('_', ' ')}"
+                        result = adjustedResult
                     )
                 }
-                onComplete(adjustedResult)
+                if (!navigatedPreliminary) {
+                    onComplete(adjustedResult)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1439,17 +1582,120 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
 
     fun cancelAnalysis() {
         activeAnalysisJob?.cancel()
-        _analysisState.value = AnalysisUiState.Idle
+        val current = _analysisState.value
+        if (current is AnalysisUiState.Success && current.isAiEnhancementInProgress) {
+            _analysisState.value = current.copy(isAiEnhancementInProgress = false)
+        } else {
+            _analysisState.value = AnalysisUiState.Idle
+        }
     }
 
     fun resetAnalysisState() {
         _analysisState.value = AnalysisUiState.Idle
     }
 
+    fun retryCloudSave(analysisId: String) {
+        val originGen = sessionGeneration.get()
+        val uid = verifyWriteOwnership(activeUid, originGen) ?: return
+        val candidate = pendingCloudRetryMap[analysisId]
+            ?: _selectedResult.value?.takeIf { it.analysisId == analysisId }
+            ?: return
+        viewModelScope.launch {
+            if (!ConnectivityHelper.isOnline(appContext)) {
+                val msg = "Still offline. Connect to internet and tap Retry cloud save."
+                _cloudOperationState.value = CloudOperationState.NetworkUnavailable(msg)
+                val ui = _analysisState.value
+                if (ui is AnalysisUiState.Success && ui.result.analysisId == analysisId) {
+                    _analysisState.value = ui.copy(cloudSaveError = msg)
+                }
+                return@launch
+            }
+            _cloudOperationState.value = CloudOperationState.Saving("Saving analysis to cloud...")
+            cloudRepo.saveAnalysis(uid, candidate)
+                .onSuccess {
+                    if (!isSameSession(uid, originGen)) return@onSuccess
+                    pendingCloudRetryMap.remove(analysisId)
+                    val synced = candidate.copy(syncStatus = SyncStatus.SYNCED, updatedAt = System.currentTimeMillis())
+                    _selectedResult.value = synced
+                    _cloudOperationState.value = CloudOperationState.Idle
+                    val ui = _analysisState.value
+                    if (ui is AnalysisUiState.Success && ui.result.analysisId == analysisId) {
+                        _analysisState.value = ui.copy(
+                            result = synced,
+                            cloudSaveError = null,
+                            cloudSavedConfirmed = true
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    if (!isSameSession(uid, originGen)) return@onFailure
+                    val op = cloudRepo.toOperationFailureState(err, "Cloud save retry failed.")
+                    _cloudOperationState.value = op
+                    val msg = when (op) {
+                        is CloudOperationState.PermissionDenied -> op.reason
+                        is CloudOperationState.SessionExpired -> op.reason
+                        is CloudOperationState.NetworkUnavailable -> op.reason
+                        is CloudOperationState.Failed -> op.reason
+                        else -> "Cloud save retry failed."
+                    }
+                    val ui = _analysisState.value
+                    if (ui is AnalysisUiState.Success && ui.result.analysisId == analysisId) {
+                        _analysisState.value = ui.copy(cloudSaveError = msg)
+                    }
+                }
+        }
+    }
+
+    fun reanalyzeResult(
+        result: AnalysisResult,
+        forceLocalOnly: Boolean = false,
+        onComplete: (AnalysisResult) -> Unit = {}
+    ) {
+        val storedRequest = transientRawRequestByAnalysisId[result.analysisId]
+        val primary = storedRequest?.primaryInput ?: result.extractedArtifacts.firstOrNull() ?: result.sanitizedTitle
+        val secondary = storedRequest?.secondaryInput.orEmpty()
+        val headers = storedRequest?.headersInput.orEmpty()
+        val ocr = storedRequest?.extractedOcrText.orEmpty()
+        val apkMeta = storedRequest?.packageNameOrApkInfo
+        runAnalysis(
+            contentType = result.contentType,
+            primaryInput = primary,
+            secondaryInput = secondary,
+            headersInput = headers,
+            extractedOcrText = ocr,
+            apkMetadata = apkMeta,
+            forceLocalOnly = forceLocalOnly,
+            onComplete = onComplete
+        )
+    }
+
+    fun reportIncorrectAssessment(
+        result: AnalysisResult,
+        userNote: String,
+        onDone: (Result<String>) -> Unit = {}
+    ) {
+        val summaryNote = buildString {
+            appendLine("Assessment feedback for ${result.contentType.name}")
+            appendLine("Title: ${result.sanitizedTitle}")
+            appendLine("Recorded Assessment: ${result.assessment.name}")
+            appendLine("Processing Mode: ${result.processingMode.name}")
+            if (userNote.isNotBlank()) {
+                appendLine("User note: ${userNote.trim()}")
+            }
+        }
+        saveIncidentReportDraft(
+            title = "Assessment Feedback: ${result.sanitizedTitle.take(60)}",
+            category = "Assessment Feedback",
+            notes = summaryNote,
+            onDone = onDone
+        )
+    }
+
     fun loadResultById(analysisId: String) {
         val uid = activeUid ?: return
         val gen = sessionGeneration.get()
-        val cached = _allActivity.value.firstOrNull { it.analysisId == analysisId }
+        val cached = pendingCloudRetryMap[analysisId]
+            ?: _allActivity.value.firstOrNull { it.analysisId == analysisId }
         if (cached != null) {
             _selectedResult.value = cached
             return
@@ -1894,14 +2140,22 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
                 analysisNotificationsEnabled = nextAnalysis
             )
         }
-        if (!enabled) LrNotificationHelper.scheduleSafetyReminder(appContext, false)
+        if (enabled) {
+            LrNotificationHelper.ensureNotificationChannels(appContext)
+            if (nextSafety) {
+                LrNotificationHelper.scheduleSafetyReminder(appContext, true)
+            }
+        } else {
+            LrNotificationHelper.clearAccountNotifications(appContext)
+        }
     }
 
     fun setSafetyRemindersEnabled(enabled: Boolean) {
         updatePreferenceFieldsScoped(mapOf("safetyRemindersEnabled" to enabled)) {
             it.copy(safetyRemindersEnabled = enabled)
         }
-        LrNotificationHelper.scheduleSafetyReminder(appContext, enabled)
+        val activeMaster = _preferences.value.notificationsEnabled
+        LrNotificationHelper.scheduleSafetyReminder(appContext, enabled && activeMaster)
     }
 
     fun setAnalysisNotificationsEnabled(enabled: Boolean) {

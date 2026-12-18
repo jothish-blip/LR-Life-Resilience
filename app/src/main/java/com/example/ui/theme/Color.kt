@@ -36,6 +36,18 @@ data class LrExtendedColors(
     val border: Color,
     val primaryButton: Color,
     val primaryButtonText: Color,
+    val highRiskBg: Color,
+    val highRiskFg: Color,
+    val highRiskBorder: Color,
+    val potentialRiskBg: Color,
+    val potentialRiskFg: Color,
+    val potentialRiskBorder: Color,
+    val lowRiskBg: Color,
+    val lowRiskFg: Color,
+    val lowRiskBorder: Color,
+    val unknownRiskBg: Color,
+    val unknownRiskFg: Color,
+    val unknownRiskBorder: Color,
     val isDark: Boolean
 )
 
@@ -49,6 +61,18 @@ val LightExtendedColors = LrExtendedColors(
     border = LrLightBorder,
     primaryButton = LrLightPrimaryButton,
     primaryButtonText = LrLightPrimaryButtonText,
+    highRiskBg = Color(0xFFFDECEC),
+    highRiskFg = Color(0xFF9E1C1C),
+    highRiskBorder = Color(0xFFC62828),
+    potentialRiskBg = Color(0xFFFFF4E5),
+    potentialRiskFg = Color(0xFF8C4A00),
+    potentialRiskBorder = Color(0xFFE65100),
+    lowRiskBg = Color(0xFFEAF7ED),
+    lowRiskFg = Color(0xFF145A28),
+    lowRiskBorder = Color(0xFF2E7D32),
+    unknownRiskBg = Color(0xFFF2F2F2),
+    unknownRiskFg = Color(0xFF424242),
+    unknownRiskBorder = Color(0xFF757575),
     isDark = false
 )
 
@@ -62,6 +86,18 @@ val DarkExtendedColors = LrExtendedColors(
     border = LrDarkBorder,
     primaryButton = LrDarkPrimaryButton,
     primaryButtonText = LrDarkPrimaryButtonText,
+    highRiskBg = Color(0xFF331414),
+    highRiskFg = Color(0xFFFFB4AB),
+    highRiskBorder = Color(0xFFFF6B6B),
+    potentialRiskBg = Color(0xFF33220D),
+    potentialRiskFg = Color(0xFFFFCC80),
+    potentialRiskBorder = Color(0xFFFFA726),
+    lowRiskBg = Color(0xFF122B18),
+    lowRiskFg = Color(0xFFA5D6A7),
+    lowRiskBorder = Color(0xFF66BB6A),
+    unknownRiskBg = Color(0xFF1E1E1E),
+    unknownRiskFg = Color(0xFFD4D4D4),
+    unknownRiskBorder = Color(0xFF737373),
     isDark = true
 )
 

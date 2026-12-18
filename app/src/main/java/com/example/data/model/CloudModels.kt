@@ -335,6 +335,13 @@ data class CloudAnalysisRecord(
         } else {
             SyncStatus.entries.firstOrNull { it.name == syncStatus } ?: SyncStatus.SYNCED
         }
+        val resolvedAiInsights = if (resolvedMode == ProcessingMode.HYBRID_LOCAL_AND_AI ||
+            evidenceSources.any { it.contains("AI", ignoreCase = true) }
+        ) {
+            inferredIndicators.takeIf { it.isNotEmpty() } ?: listOf(summary.take(240)).filter { it.isNotBlank() }
+        } else {
+            emptyList()
+        }
         return AnalysisResult(
             analysisId = id,
             contentType = resolvedType,
@@ -345,6 +352,8 @@ data class CloudAnalysisRecord(
             whyItMatters = whyItMatters,
             observedIndicators = observedIndicators,
             inferredIndicators = inferredIndicators,
+            aiAssistedInsights = resolvedAiInsights,
+            unverifiedAssumptions = limitations,
             recommendedActions = recommendedActions,
             verificationSteps = verificationSteps,
             limitations = limitations,

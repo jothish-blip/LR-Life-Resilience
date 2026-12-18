@@ -524,33 +524,33 @@ fun LrRiskBadge(
     val colors = LocalLrColors.current
     val (bg, fg, border, icon) = when (assessment) {
         AssessmentLevel.HIGH_RISK -> Quad(
-            colors.primaryButton,
-            colors.primaryButtonText,
-            BorderStroke(1.5.dp, colors.primaryText),
+            colors.highRiskBg,
+            colors.highRiskFg,
+            BorderStroke(1.5.dp, colors.highRiskBorder),
             Icons.Outlined.GppBad
         )
         AssessmentLevel.POTENTIAL_RISK -> Quad(
-            colors.secondaryBackground,
-            colors.primaryText,
-            BorderStroke(1.5.dp, colors.primaryText),
+            colors.potentialRiskBg,
+            colors.potentialRiskFg,
+            BorderStroke(1.5.dp, colors.potentialRiskBorder),
             Icons.Outlined.WarningAmber
         )
         AssessmentLevel.NO_OBVIOUS_RISK -> Quad(
-            colors.primaryBackground,
-            colors.primaryText,
-            BorderStroke(1.dp, colors.border),
+            colors.lowRiskBg,
+            colors.lowRiskFg,
+            BorderStroke(1.dp, colors.lowRiskBorder),
             Icons.Outlined.VerifiedUser
         )
         AssessmentLevel.INSUFFICIENT_INFORMATION -> Quad(
-            colors.secondaryBackground,
-            colors.secondaryText,
-            BorderStroke(1.dp, colors.border),
+            colors.unknownRiskBg,
+            colors.unknownRiskFg,
+            BorderStroke(1.dp, colors.unknownRiskBorder),
             Icons.Outlined.HelpOutline
         )
         AssessmentLevel.ANALYSIS_UNAVAILABLE -> Quad(
-            colors.secondaryBackground,
-            colors.mutedText,
-            BorderStroke(1.dp, colors.border),
+            colors.unknownRiskBg,
+            colors.unknownRiskFg,
+            BorderStroke(1.dp, colors.unknownRiskBorder),
             Icons.Outlined.CloudOff
         )
     }

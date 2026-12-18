@@ -104,11 +104,13 @@ fun SettingsScreen(
     var showAiConsentDialog by rememberSaveable { mutableStateOf(false) }
     var showClearHistoryDialog by rememberSaveable { mutableStateOf(false) }
     var showSignOutDialog by rememberSaveable { mutableStateOf(false) }
+    var showNotificationDeniedBanner by rememberSaveable { mutableStateOf(false) }
     var aboutTopic by rememberSaveable { mutableStateOf<Pair<String, String>?>(null) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
+        showNotificationDeniedBanner = !granted
         onSetNotificationsEnabled(granted)
     }
 
@@ -239,7 +241,7 @@ fun SettingsScreen(
     if (showAiConsentDialog) {
         LrConfirmDialog(
             title = "External AI-assisted analysis",
-            message = "When enabled, sanitized content (after masking OTPs, Aadhaar, card numbers, and phone numbers if enabled) is sent securely to Gemini via Firebase AI Logic. You can revoke this consent anytime.",
+            message = "When enabled, sanitized content (after masking OTPs, PINs, passwords, tokens, API keys, Aadhaar, card numbers, emails, UPI IDs, and phone numbers) is sent securely to an external AI safety service. You can revoke this consent anytime.",
             confirmText = "Grant consent & enable",
             dismissText = "Cancel",
             onConfirm = {
@@ -396,16 +398,17 @@ fun SettingsScreen(
                 SectionLabel(strings.analysisPrefsSection)
                 LrSettingsSwitchRow(
                     title = "Local-only processing",
-                    subtitle = "Keep all checks strictly on-device; disables external AI and lookups.",
+                    subtitle = "Keep all checks strictly on-device; disables external AI and network lookups.",
                     checked = preferences.localOnlyProcessing,
-                    onCheckedChange = onSetLocalOnly
+                    onCheckedChange = onSetLocalOnly,
+                    modifier = Modifier.testTag("settings_local_only_switch")
                 )
                 LrSettingsSwitchRow(
                     title = "Optional AI-assisted analysis",
                     subtitle = if (preferences.externalAiConsentGranted) {
-                        "Gemini safety analysis enabled with your consent."
+                        "External AI safety explanation enabled with your consent."
                     } else {
-                        "Requires your explicit consent before sending sanitized text."
+                        "Requires your explicit consent before sending masked text."
                     },
                     checked = preferences.aiAssistedAnalysis && !preferences.localOnlyProcessing,
                     enabled = !preferences.localOnlyProcessing,
@@ -415,20 +418,23 @@ fun SettingsScreen(
                         } else {
                             onSetAiAssisted(enable)
                         }
-                    }
+                    },
+                    modifier = Modifier.testTag("settings_ai_assisted_switch")
                 )
                 LrSettingsSwitchRow(
                     title = "Save analysis history",
-                    subtitle = "Stores sanitized summaries only under your UID; disables saving when turned off.",
+                    subtitle = "Stores sanitized summaries only under your account; disables saving when turned off.",
                     checked = preferences.saveAnalysisHistory,
-                    onCheckedChange = onSetSaveHistory
+                    onCheckedChange = onSetSaveHistory,
+                    modifier = Modifier.testTag("settings_save_history_switch")
                 )
                 LrSettingsSwitchRow(
                     title = "Mask contact info in exports",
                     subtitle = "Masks phone numbers, emails, and UPI IDs in exports. OTPs, PINs, passwords, tokens, Aadhaar, PAN, and card numbers are always redacted.",
                     checked = preferences.redactSensitiveInfo,
                     onCheckedChange = onSetRedactSensitive,
-                    showDivider = false
+                    showDivider = false,
+                    modifier = Modifier.testTag("settings_redact_sensitive_switch")
                 )
 
                 HorizontalDivider(thickness = 1.dp, color = colors.border)
@@ -463,6 +469,50 @@ fun SettingsScreen(
 
                 HorizontalDivider(thickness = 1.dp, color = colors.border)
                 SectionLabel(strings.notificationsSection)
+                if (showNotificationDeniedBanner ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        preferences.notificationsEnabled &&
+                        !LrNotificationHelper.hasNotificationPermission(context))
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = colors.secondaryBackground,
+                        border = BorderStroke(1.dp, colors.potentialRiskBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 6.dp)
+                            .testTag("settings_notification_permission_banner")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "System notification permission is turned off. Enable notifications in Android App Settings to receive analysis updates and weekly safety reminders.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.primaryText
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(
+                                    onClick = { ShareHelper.openAppSettings(context) },
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .testTag("settings_open_notification_settings_button")
+                                ) {
+                                    Text("Open App Settings", color = colors.primaryText)
+                                }
+                                if (showNotificationDeniedBanner) {
+                                    TextButton(
+                                        onClick = { showNotificationDeniedBanner = false },
+                                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                                    ) {
+                                        Text("Dismiss", color = colors.secondaryText)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 LrSettingsSwitchRow(
                     title = "Enable notifications",
                     subtitle = "Only user-requested reminders and analysis completion updates.",
@@ -473,22 +523,26 @@ fun SettingsScreen(
                         ) {
                             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         } else {
+                            showNotificationDeniedBanner = false
                             onSetNotificationsEnabled(enable)
                         }
-                    }
+                    },
+                    modifier = Modifier.testTag("settings_notifications_switch")
                 )
                 LrSettingsSwitchRow(
                     title = "Weekly safety reminders",
                     checked = preferences.safetyRemindersEnabled,
                     enabled = preferences.notificationsEnabled,
-                    onCheckedChange = onSetSafetyReminders
+                    onCheckedChange = onSetSafetyReminders,
+                    modifier = Modifier.testTag("settings_safety_reminders_switch")
                 )
                 LrSettingsSwitchRow(
                     title = "Analysis notifications",
                     checked = preferences.analysisNotificationsEnabled,
                     enabled = preferences.notificationsEnabled,
                     onCheckedChange = onSetAnalysisNotifications,
-                    showDivider = false
+                    showDivider = false,
+                    modifier = Modifier.testTag("settings_analysis_notifications_switch")
                 )
 
                 HorizontalDivider(thickness = 1.dp, color = colors.border)
@@ -535,7 +589,7 @@ fun SettingsScreen(
                     title = "Open-source licenses",
                     onClick = {
                         aboutTopic = "Open-source libraries" to
-                            "Built with Jetpack Compose, Material 3, Firebase Auth, Cloud Firestore, Cloud Storage, Firebase App Check, Firebase AI Logic, Credential Manager, DataStore, Navigation Compose, WorkManager, CameraX, and ML Kit."
+                            "Built with Jetpack Compose, Material 3, Firebase Auth, Cloud Firestore, Cloud Storage, Firebase App Check, Cloud AI SDKs, Credential Manager, DataStore, Navigation Compose, WorkManager, CameraX, and ML Kit."
                     }
                 )
                 LrSettingsRow(

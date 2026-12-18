@@ -40,6 +40,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavDestination.Companion.hasRoute
+import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -52,6 +53,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import com.example.core.authentication.AuthSessionState
+import com.example.core.common.LrNotificationHelper
 import com.example.core.design.LrBottomNavigationBar
 import com.example.core.design.LrErrorState
 import com.example.core.design.LrLoadingState
@@ -90,7 +92,10 @@ fun LrAppRoot(
     viewModel: LrMainViewModel,
     sharedTextFromIntent: String?,
     sharedImageUriFromIntent: Uri?,
-    onClearSharedIntent: () -> Unit
+    onClearSharedIntent: () -> Unit,
+    notificationDestinationFromIntent: String? = null,
+    notificationAnalysisIdFromIntent: String? = null,
+    onClearNotificationIntent: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val deviceSettings by viewModel.deviceSettings.collectAsStateWithLifecycle()
@@ -126,6 +131,8 @@ fun LrAppRoot(
     val cloudNotifications by viewModel.cloudNotifications.collectAsStateWithLifecycle()
     val legacySummary by viewModel.legacySummary.collectAsStateWithLifecycle()
     val legacyMigrationResult by viewModel.legacyMigrationResult.collectAsStateWithLifecycle()
+    val draftsByType by viewModel.draftsByType.collectAsStateWithLifecycle()
+    val draftStorageNotice by viewModel.draftStorageNotice.collectAsStateWithLifecycle()
 
     val activeTheme = if (sessionState is AuthSessionState.AuthenticatedOnboardingComplete) {
         prefs.themeMode
@@ -319,16 +326,51 @@ fun LrAppRoot(
                     LaunchedEffect(sharedTextFromIntent, sharedImageUriFromIntent) {
                         if (!sharedTextFromIntent.isNullOrBlank()) {
                             navController.navigate(AnalyzeRoute(initialText = sharedTextFromIntent)) {
+                                popUpTo<HomeRoute> {
+                                    inclusive = false
+                                    saveState = false
+                                }
                                 launchSingleTop = true
                             }
                             onClearSharedIntent()
                         } else if (sharedImageUriFromIntent != null) {
                             viewModel.extractImageOcrAndQr(sharedImageUriFromIntent)
                             navController.navigate(AnalyzeRoute(initialType = AnalysisType.SCREENSHOT.name)) {
+                                popUpTo<HomeRoute> {
+                                    inclusive = false
+                                    saveState = false
+                                }
                                 launchSingleTop = true
                             }
                             onClearSharedIntent()
                         }
+                    }
+
+                    fun navigateTopLevel(id: String) {
+                        navigateTopLevelDestination(navController, id)
+                    }
+
+                    // Handle clickable Android notification tap deep-links safely inside authenticated shell
+                    LaunchedEffect(notificationDestinationFromIntent, notificationAnalysisIdFromIntent) {
+                        val dest = notificationDestinationFromIntent ?: return@LaunchedEffect
+                        when (dest) {
+                            LrNotificationHelper.DEST_NOTIFICATIONS -> showNotificationsSheet = true
+                            LrNotificationHelper.DEST_ACTIVITY -> navigateTopLevel("activity")
+                            LrNotificationHelper.DEST_SAFETY -> navigateTopLevel("safety")
+                            LrNotificationHelper.DEST_ANALYZE -> navigateTopLevel("analyze")
+                            LrNotificationHelper.DEST_RESULT -> {
+                                val targetId = notificationAnalysisIdFromIntent
+                                if (!targetId.isNullOrBlank()) {
+                                    viewModel.loadResultById(targetId)
+                                    navController.navigate(AnalysisResultRoute(targetId)) {
+                                        launchSingleTop = true
+                                    }
+                                } else {
+                                    navigateTopLevel("activity")
+                                }
+                            }
+                        }
+                        onClearNotificationIntent()
                     }
 
                     val topLevelDestinations = listOf(
@@ -349,22 +391,6 @@ fun LrAppRoot(
                     }
 
                     val showPrimaryNav = selectedTopId.isNotEmpty()
-
-                    fun navigateTopLevel(id: String) {
-                        val route: Any = when (id) {
-                            "home" -> HomeRoute
-                            "analyze" -> AnalyzeRoute()
-                            "activity" -> ActivityRoute
-                            "safety" -> SafetyRoute()
-                            "settings" -> SettingsRoute
-                            else -> HomeRoute
-                        }
-                        navController.navigate(route) {
-                            popUpTo(HomeRoute) { saveState = true }
-                            launchSingleTop = true
-                            restoreState = true
-                        }
-                    }
 
                     BoxWithConstraints(
                         modifier = Modifier
@@ -555,6 +581,13 @@ fun LrAppRoot(
                                                     isOcrLoading = isOcrLoading,
                                                     initialType = parsedType,
                                                     initialText = args.initialText,
+                                                    draftsByType = draftsByType,
+                                                    draftStorageNotice = draftStorageNotice,
+                                                    onSaveDraft = { type, p, s, h, ocr ->
+                                                        viewModel.saveDraft(type, p, s, h, ocr)
+                                                    },
+                                                    onDiscardDraft = { type -> viewModel.discardDraft(type) },
+                                                    onDismissDraftNotice = { viewModel.dismissDraftStorageNotice() },
                                                     onSelectImageForOcr = { uri -> viewModel.extractImageOcrAndQr(uri) },
                                                     onClearOcr = { viewModel.clearOcrState() },
                                                     onOpenQrScanner = { navController.navigate(QrScannerRoute) },
@@ -573,7 +606,9 @@ fun LrAppRoot(
                                                     onCancelAnalysis = { viewModel.cancelAnalysis() },
                                                     onGrantAiConsent = { granted -> viewModel.grantAiConsentAndEnable(granted) },
                                                     onNavigateToResult = { result ->
-                                                        navController.navigate(AnalysisResultRoute(result.analysisId))
+                                                        navController.navigate(AnalysisResultRoute(result.analysisId)) {
+                                                            launchSingleTop = true
+                                                        }
                                                     }
                                                 )
                                             }
@@ -591,6 +626,7 @@ fun LrAppRoot(
                                                     ?.takeIf { it.result.analysisId == args.analysisId }
                                                 val aiBanner = successState?.aiErrorBanner
                                                 val cloudSaveError = successState?.cloudSaveError
+                                                val isAiEnhancing = successState?.isAiEnhancementInProgress ?: false
                                                 if (currentResult != null) {
                                                     AnalysisResultScreen(
                                                         result = currentResult,
@@ -602,14 +638,21 @@ fun LrAppRoot(
                                                         onToggleSave = { viewModel.toggleSaveResult(it) },
                                                         onAnalyzeAnother = {
                                                             viewModel.resetAnalysisState()
-                                                            navController.navigate(AnalyzeRoute()) {
-                                                                popUpTo(HomeRoute)
-                                                            }
+                                                            navigateTopLevel("analyze")
                                                         },
                                                         onReportActivity = { summary ->
                                                             navController.navigate(CybercrimeReportRoute(relatedSummary = summary))
                                                         },
-                                                        cloudSaveError = cloudSaveError
+                                                        cloudSaveError = cloudSaveError,
+                                                        maskContactIdentifiers = prefs.redactSensitiveInfo,
+                                                        isAiEnhancementInProgress = isAiEnhancing,
+                                                        onRetryCloudSave = { id -> viewModel.retryCloudSave(id) },
+                                                        onReanalyze = { res -> viewModel.reanalyzeResult(res) },
+                                                        onViewHistory = { navigateTopLevel("activity") },
+                                                        onReturnHome = { navigateTopLevel("home") },
+                                                        onReportIncorrectAssessment = { res, reason, onDone ->
+                                                            viewModel.reportIncorrectAssessment(res, reason, onDone)
+                                                        }
                                                     )
                                                 }
                                             }
@@ -619,6 +662,7 @@ fun LrAppRoot(
                                                     strings = strings,
                                                     records = allActivity,
                                                     historyEnabled = prefs.saveAnalysisHistory,
+                                                    maskContactIdentifiers = prefs.redactSensitiveInfo,
                                                     onOpenResult = { result ->
                                                         viewModel.setResultForView(result)
                                                         navController.navigate(AnalysisResultRoute(result.analysisId))
@@ -792,5 +836,35 @@ fun LrAppRoot(
                 }
             }
         }
+    }
+}
+
+internal fun navigateTopLevelDestination(
+    navController: NavHostController,
+    id: String
+) {
+    if (id == "home") {
+        val popped = navController.popBackStack<HomeRoute>(inclusive = false)
+        if (!popped) {
+            navController.navigate(HomeRoute) {
+                popUpTo(0) { inclusive = true }
+                launchSingleTop = true
+            }
+        }
+        return
+    }
+    val route: Any = when (id) {
+        "analyze" -> AnalyzeRoute()
+        "activity" -> ActivityRoute
+        "safety" -> SafetyRoute()
+        "settings" -> SettingsRoute
+        else -> HomeRoute
+    }
+    navController.navigate(route) {
+        popUpTo<HomeRoute> {
+            inclusive = false
+            saveState = false
+        }
+        launchSingleTop = true
     }
 }

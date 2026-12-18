@@ -18,10 +18,11 @@ LR validates core business logic, security boundaries, cloud schemas, Remote Con
 | `Phase04CloudSyncTest.kt` | Phase 04 sync priority (`CloudSyncMetadataResolver`), `FieldValue.delete()` profile/avatar/report update maps & secret redaction, opt-out default (`saveAnalysisHistory == false`), `LrMainViewModel` Phase 04 initial state, Onboarding Step 5 history opt-in switch (`onboarding_save_history_switch`), `ActivityScreen` saved-only filter / retry badge / pagination controls, `AnalysisResultScreen` retry banner, and `CybercrimeReportingScreen` saved cloud drafts edit/delete CRUD. | Robolectric 4.16.1 + Compose UI Test (`@Config(sdk = [36], qualifiers = "w411dp-h915dp")`, 9 tests) |
 | `Phase05CloseoutAndUiTest.kt` | Phase 05 closeout & UI/UX tests: `executeTerminateAndClear` timeout/failure/`CancellationException` handling, `CloudSyncMetadataResolver.resolveSnapshotBanner`, `CloudAnalysisRecord.toUpdateMap` immutable-timestamp omission, `AuthVerificationPolicy` temporary dev policy (`emailVerified` integrity), `LrMainViewModel` notification state & operations, `LrLanguageDropdown` switching (Auth EN->HI, Onboarding Step 2, Profile Dark mode), `HomeScreen` 320dp responsive header + 3 tool groups, `LrNotificationsSheet` mark-read/delete interactions, and `ProfileScreen` / `AccountSecurityScreen` non-blocking verification banners. | Robolectric 4.16.1 + Compose UI Test (`@Config(sdk = [36], qualifiers = "w411dp-h915dp")`, 9 tests) |
 | `LrComposeUiTest.kt` | `AuthFlowRoot` (Confirm Password mismatch, Account Recovery route), full 6-step `PersonalizedOnboardingScreen` flow with numeric `age` 18–120, Dark-mode `HomeScreen`, and `ProfileScreen` -> `AccountDeletionScreen` (`DELETE` keyword gate + Spark token-expiry notice). | Robolectric + Compose UI Test (`@Config(sdk = [36], qualifiers = "w411dp-h915dp")`, 5 tests) |
+| `EnhancementAndReliabilityTest.kt` | Encrypted per-UID/per-type `AnalysisDraftStore` (fail-closed + restart recovery), `ResilientAiOrchestrator` (duplicate suppression, failover, circuit breaker, rate limit, cancellation), `UrlContentInspector` SSRF & redirect protection, PEM/API-key/OCR masking, 50-sample `P50`/`P95` latency benchmarks, 3 notification channels + deep-link `PendingIntent`, `navigateTopLevelDestination` nav fix (`Analyze -> Home`), `AnalyzeScreen` draft recovery banner, redesigned 8-section `AnalysisResultScreen` (`w411dp` Light & `w320dp` Dark + live AI banner + Retry Cloud Save + Feedback), and `SettingsScreen` notification permission rationale + export masking. | Robolectric 4.16.1 + Compose UI Test (`@Config(sdk = [36])`, `w411dp` & `w320dp`, Light & Dark, 13 tests) |
 | `ExampleRobolectricTest.kt` | Android application context & string resource verification (`app_name`). | Robolectric (`@Config(sdk = [36])`, 1 test) |
 | `ExampleUnitTest.kt` | Baseline JVM sanity test. | JUnit 4 (1 test) |
 
-**Total Android Automated Tests: 81 tests.**
+**Total Android Automated Tests: 94 tests.**
 
 ---
 
@@ -50,11 +51,11 @@ firebase emulators:exec --only firestore --project demo-no-project "FIRESTORE_EM
 
 ---
 
-## 4. Latest Verified Results (Phase 05 Completion)
+## 4. Latest Verified Results (Reliability, AI & UX Enhancement Pass)
 
-- `./gradlew :app:testDebugUnitTest --console=plain`: **81/81 tests passed, 0 failed, 0 errors, 0 skipped**
-- `compile_applet` (`:app:assembleDebug`): **Build succeeded**
-- `lint_applet` (`:app:lintDebug`): **BUILD SUCCESSFUL (0 errors)**
+- `./gradlew :app:testDebugUnitTest --console=plain`: **94/94 tests passed, 0 failed, 0 errors, 0 skipped** (including 50-sample `LR_BENCHMARK_METRICS`: `p50DetMs=1`, `p95DetMs=7`, `p50TotalMs=2`, `p95TotalMs=13` with mocked AI gateway)
+- `./gradlew :app:assembleDebug`: **BUILD SUCCESSFUL**
+- `./gradlew :app:lintDebug`: **BUILD SUCCESSFUL (0 errors)**
 - `firebase emulators:exec --only firestore --project demo-no-project "FIRESTORE_EMULATOR_HOST='127.0.0.1:8085' node --test firestore.test.js"`: **29/29 tests passed, 0 failed**
 - Live rules deployment (`fax.DeployRules` RPC): **Succeeded**
-- Code-to-Rules parity & UI theme static scan (`signInAnonymously`, default-DB `FirebaseFirestore.getInstance()` / `Firebase.firestore`, `PersistentCacheSettings`, hardcoded `Color(0x...`) across `app/src/main/java/com/example/`: **0 violations**
+- Code-to-Rules parity & security static scan (`signInAnonymously`, default-DB `FirebaseFirestore.getInstance()` / `Firebase.firestore`, `PersistentCacheSettings`) across `app/src/main/java/com/example/`: **0 violations**

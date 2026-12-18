@@ -47,6 +47,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.design.LrEmptyState
 import com.example.core.design.LrPrimaryButton
@@ -153,7 +157,8 @@ fun HomeScreen(
                         if (profile != null) {
                             Box(
                                 modifier = Modifier
-                                    .clickable(onClick = onOpenProfile)
+                                    .clickable(role = Role.Button, onClick = onOpenProfile)
+                                    .semantics { contentDescription = strings.profileTitle }
                                     .testTag("home_profile_shortcut")
                             ) {
                                 ProfileAvatarCircle(
@@ -360,7 +365,8 @@ private fun RecentActivityRow(
                     text = record.sanitizedTitle,
                     style = MaterialTheme.typography.titleSmall,
                     color = colors.primaryText,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(

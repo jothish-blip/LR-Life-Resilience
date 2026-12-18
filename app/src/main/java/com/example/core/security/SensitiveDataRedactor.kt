@@ -30,8 +30,10 @@ object SensitiveDataRedactor {
 
     // Mandatory secrets / authentication / tokens / URL params
     private val jwtRegex = Regex("\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}(?:\\.[A-Za-z0-9_-]*)?\\b")
+    private val pemPrivateKeyRegex = Regex("(?is)-----BEGIN\\s+(?:RSA\\s+|EC\\s+|OPENSSH\\s+|DSA\\s+)?PRIVATE KEY-----.*?-----END\\s+(?:RSA\\s+|EC\\s+|OPENSSH\\s+|DSA\\s+)?PRIVATE KEY-----")
+    private val secretAssignmentRegex = Regex("(?i)\\b(api[_-]?key|client[_-]?secret|secret[_-]?key|private[_-]?key|access[_-]?token|refresh[_-]?token|webhook[_-]?secret)\\s*[:=]\\s*['\"]?([A-Za-z0-9._~+/=-]{8,})['\"]?")
     private val bearerRegex = Regex("(?i)\\b(bearer|authorization|x-api-key|session[-_]?id|auth[-_]?token)\\s*[:=]?\\s*([A-Za-z0-9._~+/-]{10,}=*)")
-    private val knownApiKeyRegex = Regex("\\b(?:AIza[0-9A-Za-z_-]{20,}|sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\\b")
+    private val knownApiKeyRegex = Regex("\\b(?:AIza[0-9A-Za-z_-]{20,}|sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|xox[bpas]-[A-Za-z0-9-]{12,}|AKIA[0-9A-Z]{16})\\b")
     private val recoveryCodeRegex = Regex("(?i)\\b(recovery|backup)\\s*(code|key|phrase)?\\s*[:=-]?\\s*([A-Z0-9]{4,6}(?:[-\\s][A-Z0-9]{4,6}){1,3})")
     private val otpPinLabelFirstRegex = Regex(
         "(?iu)(otp|pin|mpin|tpin|upi\\s*pin|atm\\s*pin|cvv|cvc|password|passwd|pwd|passcode|secret|verification\\s*code|security\\s*code|ओटीपी|पिन|पासवर्ड|ఓటీపీ|పిన్|పాస్[\\u200C\\u200D]?వర్డ్)\\s*(?:is|code|:|=|-|హై|है)?\\s*([0-9]{4,8}|[^\\s]{4,24})"
@@ -103,6 +105,12 @@ object SensitiveDataRedactor {
             InputSanitizer.sanitizeInput(input, maxLength = InputSanitizer.MAX_TEXT_LENGTH)
         )
 
+        if (pemPrivateKeyRegex.containsMatchIn(text)) {
+            detected.add("Private cryptographic key")
+            mandatorySecret = true
+            text = pemPrivateKeyRegex.replace(text, "[REDACTED_PRIVATE_KEY]")
+        }
+
         if (sensitiveUrlParamRegex.containsMatchIn(text)) {
             detected.add("Sensitive URL parameter")
             mandatorySecret = true
@@ -115,6 +123,14 @@ object SensitiveDataRedactor {
             detected.add("API key / secret token")
             mandatorySecret = true
             text = knownApiKeyRegex.replace(text, "[REDACTED_KEY]")
+        }
+
+        if (secretAssignmentRegex.containsMatchIn(text)) {
+            detected.add("API key / secret credential")
+            mandatorySecret = true
+            text = secretAssignmentRegex.replace(text) { match ->
+                "${match.groupValues[1]}=[REDACTED_SECRET]"
+            }
         }
 
         if (jwtRegex.containsMatchIn(text)) {

@@ -81,11 +81,14 @@ object ShareHelper {
         context.startActivity(chooser)
     }
 
-    fun formatSanitizedResultForShare(result: AnalysisResult): String {
+    fun formatSanitizedResultForShare(
+        result: AnalysisResult,
+        maskContactIdentifiers: Boolean = true
+    ): String {
         fun cleanForShare(raw: String): String = SensitiveDataRedactor.redactForPolicy(
             input = raw,
             policy = SanitizationPolicy.SHARING_AND_EXPORT,
-            maskContactIdentifiers = true
+            maskContactIdentifiers = maskContactIdentifiers
         ).sanitizedText
 
         val dateStr = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.ENGLISH)
@@ -114,7 +117,13 @@ object ShareHelper {
                 }
             }
             appendLine()
-            appendLine("Note: Sensitive personal identifiers are masked. Check before you trust.")
+            appendLine(
+                if (maskContactIdentifiers) {
+                    "Note: Sensitive secrets and personal contact identifiers are masked. Check before you trust."
+                } else {
+                    "Note: Passwords, OTPs, PINs, tokens, and ID secrets are always masked. Check before you trust."
+                }
+            )
         }
     }
 

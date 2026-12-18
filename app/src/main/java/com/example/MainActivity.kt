@@ -12,6 +12,7 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.example.core.common.LrNotificationHelper
 import com.example.core.navigation.LrAppRoot
 import com.example.core.security.InputSanitizer
 import com.example.core.security.configureAppCheck
@@ -22,6 +23,8 @@ class MainActivity : ComponentActivity() {
     private val mainViewModel: LrMainViewModel by viewModels()
     private var sharedTextState by mutableStateOf<String?>(null)
     private var sharedImageUriState by mutableStateOf<Uri?>(null)
+    private var notificationDestinationState by mutableStateOf<String?>(null)
+    private var notificationAnalysisIdState by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -30,7 +33,7 @@ class MainActivity : ComponentActivity() {
         configureAppCheck(this, intent)
 
         enableEdgeToEdge()
-        extractShareIntent(intent)
+        extractLaunchIntent(intent)
 
         setContent {
             LrAppRoot(
@@ -40,6 +43,12 @@ class MainActivity : ComponentActivity() {
                 onClearSharedIntent = {
                     sharedTextState = null
                     sharedImageUriState = null
+                },
+                notificationDestinationFromIntent = notificationDestinationState,
+                notificationAnalysisIdFromIntent = notificationAnalysisIdState,
+                onClearNotificationIntent = {
+                    notificationDestinationState = null
+                    notificationAnalysisIdState = null
                 }
             )
         }
@@ -48,11 +57,17 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        extractShareIntent(intent)
+        extractLaunchIntent(intent)
     }
 
-    private fun extractShareIntent(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_SEND) return
+    private fun extractLaunchIntent(intent: Intent?) {
+        if (intent == null) return
+        val notifDest = intent.getStringExtra(LrNotificationHelper.EXTRA_NOTIFICATION_DESTINATION)
+        if (!notifDest.isNullOrBlank()) {
+            notificationDestinationState = notifDest
+            notificationAnalysisIdState = intent.getStringExtra(LrNotificationHelper.EXTRA_NOTIFICATION_ANALYSIS_ID)
+        }
+        if (intent.action != Intent.ACTION_SEND) return
         val type = intent.type.orEmpty()
         if (type.startsWith("text/")) {
             val raw = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()

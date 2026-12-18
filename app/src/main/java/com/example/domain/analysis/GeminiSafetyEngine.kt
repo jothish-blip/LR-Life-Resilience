@@ -28,13 +28,13 @@ import kotlinx.coroutines.withTimeout
 import org.json.JSONException
 import org.json.JSONObject
 
-private const val TAG = "GeminiSafetyEngine"
+private const val TAG = "LrAiSafetyEngine"
 
 object GeminiModelConfig {
     const val PRIMARY_MODEL_NAME = "gemini-4-hydrogen"
     const val FALLBACK_MODEL_NAME = "gemini-3.5-flash-lite"
-    const val PRIMARY_TIMEOUT_MS = 25_000L
-    const val FALLBACK_TIMEOUT_MS = 35_000L
+    const val PRIMARY_TIMEOUT_MS = 6_000L
+    const val FALLBACK_TIMEOUT_MS = 3_500L
     const val MAX_OUTPUT_TOKENS = 4096
     const val MAX_STREAM_CHARS = 16_384
 }
@@ -62,8 +62,14 @@ fun interface GeminiModelGateway {
     suspend fun generateStructuredJson(useFallbackModel: Boolean, promptText: String): String
 }
 
+/**
+ * Provider-backed contextual AI enrichment engine.
+ * Internally routes through [AIAnalysisProvider] and [ResilientAiOrchestrator] so underlying
+ * AI providers can be swapped, rated-limited, timed out, and failed over without touching UI or domain rules.
+ */
 class GeminiSafetyEngine(
-    private val customGateway: GeminiModelGateway? = null
+    private val customGateway: GeminiModelGateway? = null,
+    customProviders: List<AIAnalysisProvider>? = null
 ) {
 
     private val structuredSchema = Schema.obj(
@@ -174,25 +180,96 @@ class GeminiSafetyEngine(
         return false
     }
 
-    private suspend fun executeWithFallback(promptText: String): String {
-        try {
-            return withTimeout(GeminiModelConfig.PRIMARY_TIMEOUT_MS) {
-                activeGateway.generateStructuredJson(useFallbackModel = false, promptText = promptText)
-            }
-        } catch (e: TimeoutCancellationException) {
-            currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary model timed out; falling back to ${GeminiModelConfig.FALLBACK_MODEL_NAME}.")
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (!isTransientAiFailure(e)) throw e
-            Log.w(TAG, "Primary model transient failure (${e.javaClass.simpleName}); failing over to ${GeminiModelConfig.FALLBACK_MODEL_NAME}.")
-        }
+    private fun createManagedProvider(
+        providerId: String,
+        useFallbackModel: Boolean,
+        timeoutMs: Long
+    ): AIAnalysisProvider = object : AIAnalysisProvider {
+        override val providerId: String = providerId
 
-        return withTimeout(GeminiModelConfig.FALLBACK_TIMEOUT_MS) {
-            activeGateway.generateStructuredJson(useFallbackModel = true, promptText = promptText)
+        override fun getCapabilities(): AnalysisProviderCapabilities = AnalysisProviderCapabilities(
+            supportsContextualNarrative = true,
+            supportsStructuredJson = true,
+            maxInputChars = InputSanitizer.MAX_AI_INPUT_LENGTH,
+            recommendedTimeoutMs = timeoutMs,
+            requiresNetwork = true
+        )
+
+        override fun getHealthStatus(): ProviderHealthStatus = ProviderHealthStatus(
+            providerId = providerId,
+            state = ProviderHealthState.HEALTHY,
+            consecutiveFailures = 0,
+            successCount = 0,
+            failureCount = 0,
+            lastLatencyMs = null
+        )
+
+        override fun validateResponse(rawJson: String): ParsedAiSafetyPayload? =
+            parsePayloadOrNull(rawJson)
+
+        override suspend fun analyze(request: AiProviderRequest): AIProviderOutcome {
+            val started = System.currentTimeMillis()
+            return try {
+                val raw = withTimeout(timeoutMs) {
+                    activeGateway.generateStructuredJson(useFallbackModel = useFallbackModel, promptText = request.promptText)
+                }.take(GeminiModelConfig.MAX_STREAM_CHARS)
+                val latency = (System.currentTimeMillis() - started).coerceAtLeast(0L)
+                if (raw.isBlank()) {
+                    AIProviderOutcome.TransientFailure(
+                        reason = "AI model returned an empty response.",
+                        providerId = providerId,
+                        retryable = false,
+                        latencyMs = latency
+                    )
+                } else {
+                    AIProviderOutcome.Success(rawJson = raw, providerId = providerId, latencyMs = latency)
+                }
+            } catch (_: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                val latency = (System.currentTimeMillis() - started).coerceAtLeast(0L)
+                Log.w(TAG, "Contextual AI provider ($providerId) timed out.")
+                AIProviderOutcome.TransientFailure(
+                    reason = "AI analysis timed out. Local results are shown below.",
+                    providerId = providerId,
+                    retryable = false, // Immediately fail over to secondary provider without stalling twice
+                    latencyMs = latency
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                val latency = (System.currentTimeMillis() - started).coerceAtLeast(0L)
+                val userSafe = classifyUserSafeError(e)
+                if (isTransientAiFailure(e)) {
+                    AIProviderOutcome.TransientFailure(
+                        reason = userSafe,
+                        providerId = providerId,
+                        retryable = !useFallbackModel,
+                        latencyMs = latency
+                    )
+                } else {
+                    AIProviderOutcome.NonTransientFailure(
+                        reason = userSafe,
+                        providerId = providerId,
+                        latencyMs = latency
+                    )
+                }
+            }
         }
     }
+
+    private val orchestrator: ResilientAiOrchestrator by lazy {
+        val list = customProviders ?: listOf(
+            createManagedProvider("primary_contextual_ai", useFallbackModel = false, timeoutMs = GeminiModelConfig.PRIMARY_TIMEOUT_MS),
+            createManagedProvider("secondary_lite_ai", useFallbackModel = true, timeoutMs = GeminiModelConfig.FALLBACK_TIMEOUT_MS)
+        )
+        ResilientAiOrchestrator(
+            providers = list,
+            maxRequestsPerMinute = 20,
+            maxRetriesPerProvider = 1
+        )
+    }
+
+    fun getProviderHealthStatuses(): List<ProviderHealthStatus> = orchestrator.getProviderHealthSnapshots()
 
     suspend fun enrichAnalysis(
         baseResult: AnalysisResult,
@@ -202,9 +279,9 @@ class GeminiSafetyEngine(
         if (customGateway == null && !RemoteConfigHelper.snapshot.value.aiAssistedFeatureFlag) {
             return AiEnrichmentOutcome.Fallback(
                 result = baseResult.withAiFallbackLimitation(
-                    "Cloud AI review is temporarily paused by Remote Config; showing local deterministic security checks."
+                    "Contextual AI review is temporarily paused by configuration; showing local deterministic security checks."
                 ),
-                errorReason = "Cloud AI temporarily paused via Remote Config; local security checks applied."
+                errorReason = "Contextual AI temporarily paused; local security checks applied."
             )
         }
         // Re-enforce EXTERNAL_AI sanitization even if a caller passes partially sanitized text.
@@ -242,40 +319,41 @@ class GeminiSafetyEngine(
             appendLine(InputSanitizer.wrapUntrustedContent(enforcedRedaction.sanitizedText))
         }
 
-        return try {
-            val rawResponse = executeWithFallback(promptText)
-                .take(GeminiModelConfig.MAX_STREAM_CHARS)
+        val reqKey = "${baseResult.contentType.name}:${language.code}:${enforcedRedaction.sanitizedText.hashCode()}"
+        val request = AiProviderRequest(
+            requestKey = reqKey,
+            promptText = promptText,
+            contentType = baseResult.contentType,
+            language = language,
+            timeoutMs = GeminiModelConfig.PRIMARY_TIMEOUT_MS
+        )
 
-            if (rawResponse.isBlank()) {
-                return AiEnrichmentOutcome.Fallback(
-                    result = baseResult.withAiFallbackLimitation("Cloud AI returned an empty response; showing local security checks."),
-                    errorReason = "AI model returned an empty response."
+        return when (val outcome = orchestrator.analyzeWithResilience(request)) {
+            is AIProviderOutcome.Success -> {
+                val parsed = parseAndMerge(baseResult, outcome.rawJson)
+                if (parsed != null) {
+                    AiEnrichmentOutcome.Enriched(parsed)
+                } else {
+                    AiEnrichmentOutcome.Fallback(
+                        result = baseResult.withAiFallbackLimitation("Contextual AI returned an unreadable structured response; showing local checks."),
+                        errorReason = "AI response could not be parsed cleanly. Showing local results."
+                    )
+                }
+            }
+            is AIProviderOutcome.TransientFailure -> {
+                Log.w(TAG, "Contextual AI transient failure; using local fallback.")
+                AiEnrichmentOutcome.Fallback(
+                    result = baseResult.withAiFallbackLimitation("Contextual AI could not complete (${outcome.reason}); showing local deterministic checks."),
+                    errorReason = outcome.reason
                 )
             }
-
-            val parsed = parseAndMerge(baseResult, rawResponse)
-            AiEnrichmentOutcome.Enriched(parsed)
-        } catch (e: TimeoutCancellationException) {
-            Log.e(TAG, "Gemini analysis timed out.")
-            AiEnrichmentOutcome.Fallback(
-                result = baseResult.withAiFallbackLimitation("Cloud AI analysis timed out; showing local deterministic checks."),
-                errorReason = "AI analysis timed out. Local results are shown below."
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: JSONException) {
-            Log.e(TAG, "Gemini returned malformed JSON.")
-            AiEnrichmentOutcome.Fallback(
-                result = baseResult.withAiFallbackLimitation("Cloud AI returned an unreadable structured response; showing local checks."),
-                errorReason = "AI response could not be parsed cleanly. Showing local results."
-            )
-        } catch (e: Exception) {
-            Log.e(TAG, "Gemini analysis failed (${e.javaClass.simpleName}).")
-            val userSafeError = classifyUserSafeError(e)
-            AiEnrichmentOutcome.Fallback(
-                result = baseResult.withAiFallbackLimitation("AI service unavailable ($userSafeError); showing local deterministic checks."),
-                errorReason = userSafeError
-            )
+            is AIProviderOutcome.NonTransientFailure -> {
+                Log.w(TAG, "Contextual AI non-transient failure; using local fallback.")
+                AiEnrichmentOutcome.Fallback(
+                    result = baseResult.withAiFallbackLimitation("Contextual AI unavailable (${outcome.reason}); showing local deterministic checks."),
+                    errorReason = outcome.reason
+                )
+            }
         }
     }
 
@@ -292,15 +370,43 @@ class GeminiSafetyEngine(
         }
     }
 
-    private fun parseAndMerge(base: AnalysisResult, jsonString: String): AnalysisResult {
-        val trimmedJson = jsonString.trim()
-            .removePrefix("```json")
-            .removePrefix("```")
-            .removeSuffix("```")
-            .trim()
-        val json = JSONObject(trimmedJson)
+    internal fun parsePayloadOrNull(jsonString: String): ParsedAiSafetyPayload? {
+        return try {
+            val trimmedJson = jsonString.trim()
+                .removePrefix("```json")
+                .removePrefix("```")
+                .removeSuffix("```")
+                .trim()
+            if (!trimmedJson.startsWith("{")) return null
+            val json = JSONObject(trimmedJson)
 
-        val aiAssessment = when (json.optString("assessment")) {
+            fun extractList(key: String, maxItems: Int = 5): List<String> {
+                val arr = json.optJSONArray(key) ?: return emptyList()
+                return (0 until minOf(arr.length(), maxItems))
+                    .mapNotNull { idx ->
+                        InputSanitizer.sanitizeAiText(arr.optString(idx), 280).takeIf { it.isNotBlank() }
+                    }
+            }
+
+            ParsedAiSafetyPayload(
+                assessment = json.optString("assessment"),
+                threatCategories = extractList("threatCategories", 4),
+                summary = InputSanitizer.sanitizeAiText(json.optString("summary"), 450),
+                whyItMatters = InputSanitizer.sanitizeAiText(json.optString("whyItMatters"), 380),
+                inferredIndicators = extractList("inferredIndicators", 5),
+                recommendedActions = extractList("recommendedActions", 5),
+                verificationSteps = extractList("verificationSteps", 4),
+                limitations = extractList("limitations", 3)
+            )
+        } catch (_: JSONException) {
+            null
+        }
+    }
+
+    private fun parseAndMerge(base: AnalysisResult, jsonString: String): AnalysisResult? {
+        val payload = parsePayloadOrNull(jsonString) ?: return null
+
+        val aiAssessment = when (payload.assessment) {
             "HIGH_RISK" -> AssessmentLevel.HIGH_RISK
             "POTENTIAL_RISK" -> AssessmentLevel.POTENTIAL_RISK
             "NO_OBVIOUS_RISK" -> AssessmentLevel.NO_OBVIOUS_RISK
@@ -315,35 +421,23 @@ class GeminiSafetyEngine(
             aiAssessment
         }
 
-        fun extractList(key: String, maxItems: Int = 5): List<String> {
-            val arr = json.optJSONArray(key) ?: return emptyList()
-            return (0 until minOf(arr.length(), maxItems))
-                .mapNotNull { idx ->
-                    InputSanitizer.sanitizeAiText(arr.optString(idx), 280).takeIf { it.isNotBlank() }
-                }
-        }
-
-        val aiCategories = extractList("threatCategories", 4)
-        val aiSummary = InputSanitizer.sanitizeAiText(json.optString("summary"), 450)
-        val aiWhy = InputSanitizer.sanitizeAiText(json.optString("whyItMatters"), 380)
-        val aiInferred = extractList("inferredIndicators", 5)
-        val aiActions = extractList("recommendedActions", 5)
-        val aiVerify = extractList("verificationSteps", 4)
-        val aiLimits = extractList("limitations", 3)
-
         return base.copy(
             assessment = finalAssessment,
-            threatCategories = (base.threatCategories + aiCategories).distinct(),
-            summary = aiSummary.ifBlank { base.summary },
-            whyItMatters = aiWhy.ifBlank { base.whyItMatters },
-            inferredIndicators = (base.inferredIndicators + aiInferred).distinct(),
-            recommendedActions = (base.recommendedActions + aiActions).distinct().take(6),
-            verificationSteps = (base.verificationSteps + aiVerify).distinct().take(5),
+            threatCategories = (base.threatCategories + payload.threatCategories).distinct(),
+            summary = payload.summary.ifBlank { base.summary },
+            whyItMatters = payload.whyItMatters.ifBlank { base.whyItMatters },
+            inferredIndicators = (base.inferredIndicators + payload.inferredIndicators).distinct(),
+            aiAssistedInsights = payload.inferredIndicators.ifEmpty {
+                listOfNotNull(payload.summary.takeIf { it.isNotBlank() })
+            },
+            recommendedActions = (base.recommendedActions + payload.recommendedActions).distinct().take(6),
+            verificationSteps = (base.verificationSteps + payload.verificationSteps).distinct().take(5),
             limitations = (base.limitations.filterNot {
                 it.contains("AI contextual review was not run", ignoreCase = true)
-            } + aiLimits).distinct(),
-            evidenceSources = (base.evidenceSources + "Firebase AI Logic (Gemini safety analyst)").distinct(),
-            processingMode = ProcessingMode.HYBRID_LOCAL_AND_AI
+            } + payload.limitations).distinct(),
+            evidenceSources = (base.evidenceSources + "AI-assisted contextual safety review").distinct(),
+            processingMode = ProcessingMode.HYBRID_LOCAL_AND_AI,
+            completionStatus = "COMPLETE"
         )
     }
 
@@ -358,6 +452,7 @@ class GeminiSafetyEngine(
     private fun AnalysisResult.withAiFallbackLimitation(message: String): AnalysisResult {
         return copy(
             processingMode = ProcessingMode.LOCAL_FALLBACK_AI_ERROR,
+            completionStatus = "PARTIAL_LOCAL_FALLBACK",
             limitations = (limitations + message).distinct()
         )
     }

@@ -11,6 +11,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -42,10 +44,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -55,6 +59,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.core.common.ConnectivityHelper
 import com.example.core.common.ShareHelper
 import com.example.core.design.LrConfirmDialog
@@ -66,6 +73,7 @@ import com.example.core.design.LrPrimaryButton
 import com.example.core.design.LrSecondaryButton
 import com.example.core.design.LrTextInput
 import com.example.core.design.LrTopBar
+import com.example.core.drafts.AnalysisDraft
 import com.example.core.localization.LrStrings
 import com.example.core.security.SanitizationPolicy
 import com.example.core.security.SensitiveDataRedactor
@@ -76,7 +84,9 @@ import com.example.domain.model.AnalysisResult
 import com.example.domain.model.AnalysisType
 import com.example.features.common.AnalysisUiState
 import com.example.ui.theme.LocalLrColors
+import kotlinx.coroutines.delay
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AnalyzeScreen(
     strings: LrStrings,
@@ -86,6 +96,11 @@ fun AnalyzeScreen(
     isOcrLoading: Boolean,
     initialType: AnalysisType?,
     initialText: String?,
+    draftsByType: Map<AnalysisType, AnalysisDraft> = emptyMap(),
+    draftStorageNotice: String? = null,
+    onSaveDraft: (AnalysisType, String, String, String, String) -> Unit = { _, _, _, _, _ -> },
+    onDiscardDraft: (AnalysisType) -> Unit = {},
+    onDismissDraftNotice: () -> Unit = {},
     onSelectImageForOcr: (Uri) -> Unit,
     onClearOcr: () -> Unit,
     onOpenQrScanner: () -> Unit,
@@ -108,6 +123,7 @@ fun AnalyzeScreen(
     var secondaryInput by remember { mutableStateOf("") }
     var headersInput by remember { mutableStateOf("") }
     var reviewedOcrText by remember { mutableStateOf("") }
+    var handledDraftSignature by rememberSaveable { mutableStateOf<String?>(null) }
     var validationError by remember { mutableStateOf<String?>(null) }
     var showAiConsentDialog by rememberSaveable { mutableStateOf(false) }
     var showSensitiveWarningDialog by rememberSaveable { mutableStateOf(false) }
@@ -137,6 +153,77 @@ fun AnalyzeScreen(
     }
 
     val effectiveDetectedType = selectedType ?: ContentTypeDetector.detect(primaryInput)
+    val activeDraftType: AnalysisType = selectedType ?: effectiveDetectedType
+
+    val candidateDraft = draftsByType[activeDraftType]?.takeIf { it.hasContent() }
+    val draftSignature = candidateDraft?.let { "${activeDraftType.name}:${it.updatedAt}" }
+    val draftDiffersFromCurrent = candidateDraft != null && (
+        candidateDraft.primaryInput != primaryInput ||
+            candidateDraft.secondaryInput != secondaryInput ||
+            candidateDraft.headersInput != headersInput ||
+            candidateDraft.reviewedOcrText != reviewedOcrText
+        )
+    val showDraftBanner = candidateDraft != null &&
+        draftDiffersFromCurrent &&
+        handledDraftSignature != draftSignature &&
+        initialText.isNullOrBlank()
+
+    // Debounced auto-save for unfinished inputs (never overwrites an un-dismissed existing draft while fields are blank)
+    LaunchedEffect(activeDraftType, primaryInput, secondaryInput, headersInput, reviewedOcrText, showDraftBanner) {
+        val hasTyped = primaryInput.isNotBlank() ||
+            secondaryInput.isNotBlank() ||
+            headersInput.isNotBlank() ||
+            reviewedOcrText.isNotBlank()
+        if (!hasTyped) return@LaunchedEffect
+        if (showDraftBanner && primaryInput.isBlank() && reviewedOcrText.isBlank()) return@LaunchedEffect
+        delay(350L)
+        onSaveDraft(activeDraftType, primaryInput, secondaryInput, headersInput, reviewedOcrText)
+    }
+
+    // Immediate lifecycle flush on ON_STOP (backgrounding, process pause, screen disposal)
+    val latestTypeState by rememberUpdatedState(activeDraftType)
+    val latestPrimaryState by rememberUpdatedState(primaryInput)
+    val latestSecondaryState by rememberUpdatedState(secondaryInput)
+    val latestHeadersState by rememberUpdatedState(headersInput)
+    val latestOcrState by rememberUpdatedState(reviewedOcrText)
+    val latestShowBannerState by rememberUpdatedState(showDraftBanner)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP || event == Lifecycle.Event.ON_PAUSE) {
+                val hasTyped = latestPrimaryState.isNotBlank() ||
+                    latestSecondaryState.isNotBlank() ||
+                    latestHeadersState.isNotBlank() ||
+                    latestOcrState.isNotBlank()
+                if (hasTyped && !latestShowBannerState) {
+                    onSaveDraft(
+                        latestTypeState,
+                        latestPrimaryState,
+                        latestSecondaryState,
+                        latestHeadersState,
+                        latestOcrState
+                    )
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            val hasTyped = latestPrimaryState.isNotBlank() ||
+                latestSecondaryState.isNotBlank() ||
+                latestHeadersState.isNotBlank() ||
+                latestOcrState.isNotBlank()
+            if (hasTyped && !latestShowBannerState) {
+                onSaveDraft(
+                    latestTypeState,
+                    latestPrimaryState,
+                    latestSecondaryState,
+                    latestHeadersState,
+                    latestOcrState
+                )
+            }
+        }
+    }
 
     fun executeAnalysisNow(forceLocalOnly: Boolean = false) {
         onRunAnalysis(
@@ -190,7 +277,7 @@ fun AnalyzeScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Detected: ${detectedSensitiveLabels.joinToString(", ")}. Choose to send the masked preview below to Gemini AI, or keep this check strictly on device.",
+                        text = "Detected: ${detectedSensitiveLabels.joinToString(", ")}. Choose to send the masked preview below for AI-assisted safety review, or keep this check strictly on device.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.secondaryText
                     )
@@ -257,7 +344,7 @@ fun AnalyzeScreen(
     if (showAiConsentDialog) {
         LrConfirmDialog(
             title = "External AI analysis consent",
-            message = "If you enable AI-assisted review, sanitized text (with OTPs, PINs, passwords, tokens, Aadhaar, card numbers, emails, UPI IDs, and phone numbers masked) is sent securely to Gemini via Firebase AI Logic. You can switch back to Local-only anytime in Settings.",
+            message = "If you enable AI-assisted review, sanitized text (with OTPs, PINs, passwords, tokens, API keys, Aadhaar, card numbers, emails, UPI IDs, and phone numbers masked) is sent securely to our external AI safety service. You can switch back to Local-only anytime in Settings.",
             confirmText = "Enable AI assistance",
             dismissText = "Keep local only",
             onConfirm = {
@@ -296,6 +383,116 @@ fun AnalyzeScreen(
                     LrOfflineBanner(text = strings.offlineNotice)
                 }
 
+                if (!draftStorageNotice.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = colors.secondaryBackground,
+                        border = BorderStroke(1.dp, colors.potentialRiskBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("draft_storage_notice_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = draftStorageNotice,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.primaryText,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = onDismissDraftNotice,
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                            ) {
+                                Text("OK", color = colors.primaryText)
+                            }
+                        }
+                    }
+                }
+
+                if (showDraftBanner && candidateDraft != null) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = colors.secondaryBackground,
+                        border = BorderStroke(1.dp, colors.primaryText),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("draft_recovery_banner")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Saved encrypted draft (${activeDraftType.name.replace('_', ' ')})",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.primaryText
+                            )
+                            Text(
+                                text = candidateDraft.redactedPreview(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.secondaryText
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        primaryInput = candidateDraft.primaryInput
+                                        secondaryInput = candidateDraft.secondaryInput
+                                        headersInput = candidateDraft.headersInput
+                                        reviewedOcrText = candidateDraft.reviewedOcrText
+                                        handledDraftSignature = draftSignature
+                                        validationError = null
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = colors.primaryButton,
+                                        contentColor = colors.primaryButtonText
+                                    ),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .testTag("draft_resume_button")
+                                ) {
+                                    Text("Resume", style = MaterialTheme.typography.labelLarge)
+                                }
+                                LrSecondaryButton(
+                                    text = "Replace",
+                                    onClick = {
+                                        if (primaryInput.isNotBlank() || secondaryInput.isNotBlank() ||
+                                            headersInput.isNotBlank() || reviewedOcrText.isNotBlank()
+                                        ) {
+                                            onSaveDraft(
+                                                activeDraftType,
+                                                primaryInput,
+                                                secondaryInput,
+                                                headersInput,
+                                                reviewedOcrText
+                                            )
+                                        } else {
+                                            onDiscardDraft(activeDraftType)
+                                        }
+                                        handledDraftSignature = draftSignature
+                                    },
+                                    testTag = "draft_replace_button"
+                                )
+                                LrSecondaryButton(
+                                    text = "Discard",
+                                    onClick = {
+                                        onDiscardDraft(activeDraftType)
+                                        handledDraftSignature = draftSignature
+                                    },
+                                    testTag = "draft_discard_button"
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Content type filter row
                 Row(
                     modifier = Modifier
@@ -317,7 +514,39 @@ fun AnalyzeScreen(
                         val selected = selectedTypeName == key
                         FilterChip(
                             selected = selected,
-                            onClick = { selectedTypeName = key },
+                            onClick = {
+                                val currentHasContent = primaryInput.isNotBlank() ||
+                                    secondaryInput.isNotBlank() ||
+                                    headersInput.isNotBlank() ||
+                                    reviewedOcrText.isNotBlank()
+                                if (currentHasContent && !showDraftBanner) {
+                                    onSaveDraft(
+                                        activeDraftType,
+                                        primaryInput,
+                                        secondaryInput,
+                                        headersInput,
+                                        reviewedOcrText
+                                    )
+                                }
+                                selectedTypeName = key
+                                val targetType = AnalysisType.entries.firstOrNull { it.name == key }
+                                if (targetType != null && targetType != activeDraftType) {
+                                    val targetDraft = draftsByType[targetType]?.takeIf { it.hasContent() }
+                                    if (targetDraft != null) {
+                                        primaryInput = targetDraft.primaryInput
+                                        secondaryInput = targetDraft.secondaryInput
+                                        headersInput = targetDraft.headersInput
+                                        reviewedOcrText = targetDraft.reviewedOcrText
+                                        handledDraftSignature = "${targetType.name}:${targetDraft.updatedAt}"
+                                    } else {
+                                        primaryInput = ""
+                                        secondaryInput = ""
+                                        headersInput = ""
+                                        reviewedOcrText = ""
+                                        handledDraftSignature = null
+                                    }
+                                }
+                            },
                             label = {
                                 Text(label, style = MaterialTheme.typography.labelMedium)
                             },
@@ -521,6 +750,7 @@ fun AnalyzeScreen(
                             reviewedOcrText = ""
                             validationError = null
                             onClearOcr()
+                            onDiscardDraft(activeDraftType)
                         },
                         modifier = Modifier.weight(1f),
                         testTag = "analyze_clear_button"
@@ -536,6 +766,23 @@ fun AnalyzeScreen(
                             message = ocrResult.errorMessage
                         )
                     } else {
+                        if (ocrResult.containsExposedSecret) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = colors.potentialRiskBg,
+                                border = BorderStroke(1.dp, colors.potentialRiskBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("analyze_ocr_secret_warning")
+                            ) {
+                                Text(
+                                    text = "Exposed secret or credential pattern detected (${ocrResult.exposedSecretTypes.joinToString(", ")}). Masked automatically in extracted preview.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.potentialRiskFg,
+                                    modifier = Modifier.padding(12.dp)
+                                )
+                            }
+                        }
                         ocrResult.previewBitmap?.let { bmp ->
                             Image(
                                 bitmap = bmp.asImageBitmap(),
@@ -596,8 +843,8 @@ fun AnalyzeScreen(
                                 text = when {
                                     preferences.localOnlyProcessing -> "Local-only mode active."
                                     preferences.aiAssistedAnalysis && preferences.externalAiConsentGranted ->
-                                        "Hybrid mode: Local checks + Gemini AI safety analysis (masked before sending)."
-                                    else -> "Running local safety checks. Optional AI explanation requires consent."
+                                        "Hybrid mode: Local checks + external AI-assisted safety review (masked before sending)."
+                                    else -> "Running local safety checks. Optional external AI explanation requires consent."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.secondaryText
