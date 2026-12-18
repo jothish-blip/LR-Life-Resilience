@@ -93,6 +93,7 @@ fun PersonalizedOnboardingScreen(
     var discoverySource by remember(user.uid) { mutableStateOf("") }
     var privacyAcknowledged by remember(user.uid) { mutableStateOf(false) }
     var aiConsentGranted by remember(user.uid) { mutableStateOf(false) }
+    var saveAnalysisHistory by remember(user.uid) { mutableStateOf(false) }
 
     val (parsedAge, ageValidationError) = AuthValidators.validateAdultAgeYears(ageText)
     val previewInitials = listOfNotNull(
@@ -484,6 +485,38 @@ fun PersonalizedOnboardingScreen(
                                     )
                                 )
                             }
+
+                            HorizontalDivider(thickness = 1.dp, color = colors.border)
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 56.dp)
+                                    .clickable { saveAnalysisHistory = !saveAnalysisHistory },
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Save sanitized analysis history to cloud (optional)",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = colors.primaryText
+                                    )
+                                    Text(
+                                        text = "Off by default for privacy. When enabled, redacted check summaries sync to your private UID history.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.secondaryText
+                                    )
+                                }
+                                Switch(
+                                    checked = saveAnalysisHistory,
+                                    onCheckedChange = { saveAnalysisHistory = it },
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = colors.primaryButtonText,
+                                        checkedTrackColor = colors.primaryButton
+                                    ),
+                                    modifier = Modifier.testTag("onboarding_save_history_switch")
+                                )
+                            }
                         }
 
                         5 -> {
@@ -504,6 +537,7 @@ fun PersonalizedOnboardingScreen(
                             ReviewRow("Profession", profession, onEdit = { step = 2 })
                             ReviewRow("Discovery source", discoverySource.ifBlank { "Skipped" }, onEdit = { step = 3 })
                             ReviewRow("Optional AI consent", if (aiConsentGranted) "Granted" else "Local deterministic only", onEdit = { step = 4 })
+                            ReviewRow("Cloud analysis history", if (saveAnalysisHistory) "Opted in (sanitized)" else "Not saved (ephemeral)", onEdit = { step = 4 })
                         }
                     }
                 }
@@ -547,7 +581,8 @@ fun PersonalizedOnboardingScreen(
                                     profession = profession,
                                     discoverySource = discoverySource,
                                     privacyAcknowledged = privacyAcknowledged,
-                                    aiConsentGranted = aiConsentGranted
+                                    aiConsentGranted = aiConsentGranted,
+                                    saveAnalysisHistory = saveAnalysisHistory
                                 )
                             )
                         }

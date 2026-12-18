@@ -45,6 +45,12 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import com.example.core.authentication.AuthSessionState
 import com.example.core.design.LrBottomNavigationBar
 import com.example.core.design.LrErrorState
@@ -52,6 +58,7 @@ import com.example.core.design.LrLoadingState
 import com.example.core.design.LrNavDestination
 import com.example.core.design.LrSecondaryButton
 import com.example.core.localization.LocalizedStrings
+import com.example.data.model.CloudOperationState
 import com.example.domain.model.AnalysisType
 import com.example.features.account.AccountDeletionScreen
 import com.example.features.account.LegacyMigrationBanner
@@ -109,6 +116,12 @@ fun LrAppRoot(
     val profileSaveNotice by viewModel.profileSaveNotice.collectAsStateWithLifecycle()
     val isSavingOnboarding by viewModel.isSavingOnboarding.collectAsStateWithLifecycle()
     val accountDeletionStatus by viewModel.accountDeletionStatus.collectAsStateWithLifecycle()
+    val cloudOperationState by viewModel.cloudOperationState.collectAsStateWithLifecycle()
+    val hasMoreAnalyses by viewModel.hasMoreAnalyses.collectAsStateWithLifecycle()
+    val isLoadingMoreAnalyses by viewModel.isLoadingMoreAnalyses.collectAsStateWithLifecycle()
+    val analysesLoadError by viewModel.analysesLoadError.collectAsStateWithLifecycle()
+    val savedOnlyFilter by viewModel.savedOnlyFilter.collectAsStateWithLifecycle()
+    val cloudReports by viewModel.cloudReports.collectAsStateWithLifecycle()
     val legacySummary by viewModel.legacySummary.collectAsStateWithLifecycle()
     val legacyMigrationResult by viewModel.legacyMigrationResult.collectAsStateWithLifecycle()
 
@@ -175,6 +188,36 @@ fun LrAppRoot(
                             onClick = { viewModel.signOut() },
                             modifier = Modifier.padding(top = 12.dp),
                             testTag = "profile_load_failed_signout_button"
+                        )
+                    }
+                }
+            }
+
+            is AuthSessionState.AccountDeletionTombstoned -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(colors.primaryBackground)
+                        .safeDrawingPadding()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        modifier = Modifier.widthIn(max = 440.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        LrErrorState(
+                            title = "Account permanently deleted",
+                            message = authError ?: session.reason,
+                            retryLabel = "Finalize auth account removal",
+                            onRetry = { viewModel.retryAuthDeletionOnTombstoned() },
+                            modifier = Modifier.testTag("account_tombstoned_retry_button")
+                        )
+                        LrSecondaryButton(
+                            text = strings.logoutLabel,
+                            onClick = { viewModel.signOut() },
+                            modifier = Modifier.padding(top = 12.dp),
+                            testTag = "account_tombstoned_signout_button"
                         )
                     }
                 }
@@ -366,6 +409,33 @@ fun LrAppRoot(
                                         )
                                     }
 
+                                    val globalCloudError = when (val op = cloudOperationState) {
+                                        is CloudOperationState.PermissionDenied -> op.reason
+                                        is CloudOperationState.SessionExpired -> op.reason
+                                        is CloudOperationState.NetworkUnavailable -> op.reason
+                                        is CloudOperationState.Failed -> op.reason
+                                        else -> null
+                                    }
+                                    if (!globalCloudError.isNullOrBlank()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = colors.secondaryBackground,
+                                            border = BorderStroke(1.dp, colors.primaryText),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 20.dp, vertical = 6.dp)
+                                                .clickable { viewModel.clearCloudOperationState() }
+                                                .testTag("global_cloud_error_banner")
+                                        ) {
+                                            Text(
+                                                text = "$globalCloudError (Tap to dismiss)",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.primaryText,
+                                                modifier = Modifier.padding(12.dp)
+                                            )
+                                        }
+                                    }
+
                                     Box(modifier = Modifier.weight(1f)) {
                                         NavHost(
                                             navController = navController,
@@ -495,9 +565,10 @@ fun LrAppRoot(
                                                     }
                                                 }
                                                 val currentResult = selectedResult
-                                                val aiBanner = (analysisState as? AnalysisUiState.Success)
+                                                val successState = (analysisState as? AnalysisUiState.Success)
                                                     ?.takeIf { it.result.analysisId == args.analysisId }
-                                                    ?.aiErrorBanner
+                                                val aiBanner = successState?.aiErrorBanner
+                                                val cloudSaveError = successState?.cloudSaveError
                                                 if (currentResult != null) {
                                                     AnalysisResultScreen(
                                                         result = currentResult,
@@ -515,7 +586,8 @@ fun LrAppRoot(
                                                         },
                                                         onReportActivity = { summary ->
                                                             navController.navigate(CybercrimeReportRoute(relatedSummary = summary))
-                                                        }
+                                                        },
+                                                        cloudSaveError = cloudSaveError
                                                     )
                                                 }
                                             }
@@ -532,7 +604,16 @@ fun LrAppRoot(
                                                     onDeleteRecord = { viewModel.deleteActivity(it) },
                                                     onDeleteRecords = { viewModel.deleteActivities(it) },
                                                     onClearAll = { viewModel.clearHistory() },
-                                                    onAnalyzeNow = { navigateTopLevel("analyze") }
+                                                    onAnalyzeNow = { navigateTopLevel("analyze") },
+                                                    savedOnlyFilter = savedOnlyFilter,
+                                                    hasMoreRecords = hasMoreAnalyses,
+                                                    isLoadingMore = isLoadingMoreAnalyses,
+                                                    loadMoreError = analysesLoadError,
+                                                    onToggleSavedOnly = { viewModel.setSavedOnlyFilter(it) },
+                                                    onLoadMore = { viewModel.loadMoreAnalyses() },
+                                                    onRetryLoadMore = { viewModel.retryLoadMoreAnalyses() },
+                                                    operationBanner = globalCloudError,
+                                                    onDismissOperationBanner = { viewModel.clearCloudOperationState() }
                                                 )
                                             }
 
@@ -648,8 +729,18 @@ fun LrAppRoot(
                                                     initialSummary = args.relatedSummary,
                                                     onBack = { navController.popBackStack() },
                                                     canSaveDraft = true,
-                                                    onSaveReportDraft = { title, cat, notes ->
-                                                        viewModel.saveIncidentReportDraft(title, cat, notes)
+                                                    savedDrafts = cloudReports,
+                                                    onSaveReportDraft = { title, cat, notes, existingId, onDone ->
+                                                        viewModel.saveIncidentReportDraft(
+                                                            title = title,
+                                                            category = cat,
+                                                            notes = notes,
+                                                            existingReportId = existingId,
+                                                            onDone = onDone
+                                                        )
+                                                    },
+                                                    onDeleteReportDraft = { reportId, onDone ->
+                                                        viewModel.deleteIncidentReportDraft(reportId, onDone)
                                                     }
                                                 )
                                             }

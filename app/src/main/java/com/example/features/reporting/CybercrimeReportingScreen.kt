@@ -33,12 +33,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.Row
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import com.example.core.common.ShareHelper
 import com.example.core.design.LrPrimaryButton
 import com.example.core.design.LrSecondaryButton
 import com.example.core.design.LrTextInput
 import com.example.core.design.LrTopBar
 import com.example.core.security.SensitiveDataRedactor
+import com.example.data.model.CloudIncidentReport
 import com.example.ui.theme.LocalLrColors
 
 @Composable
@@ -46,15 +52,19 @@ fun CybercrimeReportingScreen(
     initialSummary: String?,
     onBack: () -> Unit,
     canSaveDraft: Boolean = false,
-    onSaveReportDraft: ((title: String, category: String, notes: String) -> Unit)? = null
+    savedDrafts: List<CloudIncidentReport> = emptyList(),
+    onSaveReportDraft: ((title: String, category: String, notes: String, existingReportId: String?, onDone: (Result<String>) -> Unit) -> Unit)? = null,
+    onDeleteReportDraft: ((reportId: String, onDone: (Result<Unit>) -> Unit) -> Unit)? = null
 ) {
     val colors = LocalLrColors.current
     val context = LocalContext.current
 
+    var editingReportId by remember { mutableStateOf<String?>(null) }
     var incidentType by rememberSaveable { mutableStateOf("Financial / UPI Fraud") }
     var incidentDate by remember { mutableStateOf("") }
     var incidentNotes by remember(initialSummary) { mutableStateOf(initialSummary.orEmpty()) }
     var draftSavedBanner by remember { mutableStateOf<String?>(null) }
+    var isSavingDraft by remember { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
@@ -231,16 +241,30 @@ fun CybercrimeReportingScreen(
 
                 if (canSaveDraft && onSaveReportDraft != null) {
                     LrSecondaryButton(
-                        text = "Save sanitized draft to my cloud account",
+                        text = if (editingReportId != null) {
+                            "Update sanitized draft in cloud account"
+                        } else {
+                            "Save sanitized draft to my cloud account"
+                        },
                         onClick = {
+                            isSavingDraft = true
+                            draftSavedBanner = null
                             onSaveReportDraft(
                                 "$incidentType${if (incidentDate.isNotBlank()) " ($incidentDate)" else ""}",
                                 incidentType,
-                                incidentNotes
-                            )
-                            draftSavedBanner = "Sanitized draft saved privately to your cloud account."
+                                incidentNotes,
+                                editingReportId
+                            ) { result ->
+                                isSavingDraft = false
+                                result.onSuccess { docId ->
+                                    editingReportId = docId
+                                    draftSavedBanner = "Sanitized draft saved privately to your cloud account."
+                                }.onFailure { err ->
+                                    draftSavedBanner = err.localizedMessage ?: "Failed to save draft to cloud."
+                                }
+                            }
                         },
-                        enabled = incidentNotes.isNotBlank(),
+                        enabled = incidentNotes.isNotBlank() && !isSavingDraft,
                         modifier = Modifier.fillMaxWidth(),
                         testTag = "reporting_save_draft_button"
                     )
@@ -250,8 +274,85 @@ fun CybercrimeReportingScreen(
                     Text(
                         text = draftSavedBanner!!,
                         style = MaterialTheme.typography.bodySmall,
+                        color = colors.primaryText,
+                        modifier = Modifier.testTag("reporting_draft_status_banner")
+                    )
+                }
+
+                if (canSaveDraft && savedDrafts.isNotEmpty()) {
+                    HorizontalDivider(thickness = 1.dp, color = colors.border)
+                    Text(
+                        text = "Saved private cloud drafts (${savedDrafts.size})",
+                        style = MaterialTheme.typography.titleMedium,
                         color = colors.primaryText
                     )
+                    savedDrafts.forEach { draft ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = colors.secondaryBackground,
+                            border = BorderStroke(1.dp, colors.border),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("reporting_saved_draft_${draft.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = draft.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = colors.primaryText
+                                    )
+                                    Text(
+                                        text = draft.sanitizedSummary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.secondaryText,
+                                        maxLines = 2
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        editingReportId = draft.id
+                                        incidentType = draft.category.ifBlank { "Financial / UPI Fraud" }
+                                        incidentNotes = draft.sanitizedSummary
+                                        draftSavedBanner = "Loaded saved draft into editor."
+                                    },
+                                    modifier = Modifier.testTag("reporting_edit_draft_${draft.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Edit,
+                                        contentDescription = "Edit saved draft",
+                                        tint = colors.primaryText
+                                    )
+                                }
+                                if (onDeleteReportDraft != null) {
+                                    IconButton(
+                                        onClick = {
+                                            onDeleteReportDraft(draft.id) { res ->
+                                                if (editingReportId == draft.id && res.isSuccess) {
+                                                    editingReportId = null
+                                                }
+                                                draftSavedBanner = if (res.isSuccess) {
+                                                    "Draft deleted from cloud account."
+                                                } else {
+                                                    res.exceptionOrNull()?.localizedMessage ?: "Could not delete draft."
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("reporting_delete_draft_${draft.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.DeleteOutline,
+                                            contentDescription = "Delete saved draft",
+                                            tint = colors.mutedText
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(16.dp))

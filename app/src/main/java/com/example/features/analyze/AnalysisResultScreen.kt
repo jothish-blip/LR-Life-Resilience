@@ -72,7 +72,8 @@ fun AnalysisResultScreen(
     onBack: () -> Unit,
     onToggleSave: (AnalysisResult) -> Unit,
     onAnalyzeAnother: () -> Unit,
-    onReportActivity: (String) -> Unit
+    onReportActivity: (String) -> Unit,
+    cloudSaveError: String? = null
 ) {
     val colors = LocalLrColors.current
     val context = LocalContext.current
@@ -136,13 +137,55 @@ fun AnalysisResultScreen(
                         }
                     }
 
+                    if (!cloudSaveError.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = colors.secondaryBackground,
+                            border = BorderStroke(1.dp, colors.primaryText),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("result_cloud_save_error_banner")
+                        ) {
+                            Text(
+                                text = cloudSaveError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.primaryText,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    }
+
                     // 1. Assessment & 2. Potential threat category & 3. Short summary
                     Column {
-                        LrRiskBadge(
-                            assessment = result.assessment,
-                            label = assessmentLabel,
-                            modifier = Modifier.testTag("result_assessment_badge")
-                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            LrRiskBadge(
+                                assessment = result.assessment,
+                                label = assessmentLabel,
+                                modifier = Modifier.testTag("result_assessment_badge")
+                            )
+                            val syncLabel = when (result.syncStatus) {
+                                com.example.domain.model.SyncStatus.SYNCED -> "Cloud synced"
+                                com.example.domain.model.SyncStatus.PENDING_SYNC -> "Sync pending"
+                                com.example.domain.model.SyncStatus.RETRY_REQUIRED -> "Retry cloud save"
+                                com.example.domain.model.SyncStatus.LOCAL_ONLY -> "Local only"
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = colors.secondaryBackground,
+                                border = BorderStroke(1.dp, colors.border),
+                                modifier = Modifier.testTag("result_sync_status_badge")
+                            ) {
+                                Text(
+                                    text = syncLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.secondaryText,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
                         Spacer(modifier = Modifier.height(10.dp))
                         if (result.threatCategories.isNotEmpty()) {
                             Text(

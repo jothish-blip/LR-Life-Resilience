@@ -541,3 +541,267 @@ test("22. Atomic onboarding batch creates profile, preferences, consents, and we
   });
   await assertSucceeds(batch.commit());
 });
+
+// Case 23
+test("23. Deletion tombstones allow owner create/get, block listing, cross-user access, and mutation/deletion", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauth = testEnv.unauthenticatedContext().firestore();
+  const ts = safePastDate(5000);
+
+  // Unauthenticated and cross-user denied
+  await assertFails(unauth.collection("deletionTombstones").doc(ALICE_UID).get());
+  await assertFails(
+    unauth.collection("deletionTombstones").doc(ALICE_UID).set({
+      status: "DELETED",
+      schemaVersion: 1,
+      createdAt: ts,
+    })
+  );
+  await assertFails(alice.collection("deletionTombstones").get());
+
+  // Valid owner tombstone create & read
+  await assertSucceeds(
+    alice.collection("deletionTombstones").doc(ALICE_UID).set({
+      status: "DELETED",
+      schemaVersion: 1,
+      createdAt: ts,
+    })
+  );
+  await assertSucceeds(alice.collection("deletionTombstones").doc(ALICE_UID).get());
+
+  // Cross-user read or write denied
+  await assertFails(bob.collection("deletionTombstones").doc(ALICE_UID).get());
+  await assertFails(
+    bob.collection("deletionTombstones").doc(ALICE_UID).set({
+      status: "DELETED",
+      schemaVersion: 1,
+      createdAt: ts,
+    })
+  );
+
+  // Tombstone is immutable: owner cannot update or delete it
+  await assertFails(
+    alice.collection("deletionTombstones").doc(ALICE_UID).update({
+      status: "ACTIVE",
+    })
+  );
+  await assertFails(alice.collection("deletionTombstones").doc(ALICE_UID).delete());
+});
+
+// Case 24
+test("24. Deletion tombstones reject PII fields, invalid status, or future timestamps", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const ts = safePastDate(5000);
+
+  await assertFails(
+    alice.collection("deletionTombstones").doc(ALICE_UID).set({
+      status: "DELETED",
+      email: "alice@example.com",
+      schemaVersion: 1,
+      createdAt: ts,
+    })
+  );
+  await assertFails(
+    alice.collection("deletionTombstones").doc(ALICE_UID).set({
+      status: "ACTIVE",
+      schemaVersion: 1,
+      createdAt: ts,
+    })
+  );
+  await assertFails(
+    alice.collection("deletionTombstones").doc(ALICE_UID).set({
+      status: "DELETED",
+      schemaVersion: 1,
+      createdAt: new Date(Date.now() + 60_000),
+    })
+  );
+});
+
+// Case 25
+test("25. Tombstoned UID cannot recreate /users/{uid} profile", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const ts = safePastDate(5000);
+
+  await assertSucceeds(
+    alice.collection("deletionTombstones").doc(ALICE_UID).set({
+      status: "DELETED",
+      schemaVersion: 1,
+      createdAt: ts,
+    })
+  );
+
+  // Stale session or re-auth attempt under tombstoned UID must fail
+  await assertFails(alice.collection("users").doc(ALICE_UID).set(validProfile(ALICE_UID, safePastDate(1000))));
+});
+
+// Case 26
+test("26. Partial updates across profile, preferences, reports, and notifications enforce immutability", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const userRoot = alice.collection("users").doc(ALICE_UID);
+  const ts = safePastDate(10000);
+
+  await assertSucceeds(userRoot.set(validProfile(ALICE_UID, ts)));
+  await assertSucceeds(userRoot.collection("preferences").doc("main").set(validPreferences(ts)));
+  await assertSucceeds(
+    userRoot.collection("reports").doc("r1").set({
+      title: "Initial draft",
+      category: "Financial / UPI Fraud",
+      sanitizedSummary: "Redacted incident summary",
+      status: "DRAFT",
+      schemaVersion: 1,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    userRoot.collection("notifications").doc("n1").set({
+      title: "Security alert",
+      body: "Original alert text.",
+      category: "SECURITY",
+      read: false,
+      schemaVersion: 1,
+      createdAt: ts,
+    })
+  );
+
+  // Partial profile & preference updates succeed
+  await assertSucceeds(
+    userRoot.update({
+      firstName: "Asha Updated",
+      profession: "Security Trainer",
+      updatedAt: safePastDate(1000),
+    })
+  );
+  await assertSucceeds(
+    userRoot.collection("preferences").doc("main").update({
+      saveAnalysisHistory: false,
+      dataRetentionDays: 14,
+      updatedAt: safePastDate(1000),
+    })
+  );
+
+  // Partial report update succeeds; invalid status, oversized summary, and createdAt mutation fail
+  await assertSucceeds(
+    userRoot.collection("reports").doc("r1").update({
+      title: "Updated draft title",
+      referenceNumber: "REF-1930-99",
+      updatedAt: safePastDate(1000),
+    })
+  );
+  await assertFails(
+    userRoot.collection("reports").doc("r1").update({
+      status: "PUBLISHED",
+      updatedAt: safePastDate(500),
+    })
+  );
+  await assertFails(
+    userRoot.collection("reports").doc("r1").update({
+      sanitizedSummary: "S".repeat(1201),
+      updatedAt: safePastDate(500),
+    })
+  );
+  await assertFails(
+    userRoot.collection("reports").doc("r1").update({
+      createdAt: safePastDate(500),
+      updatedAt: safePastDate(500),
+    })
+  );
+
+  // Notification update permits read toggle only; mutating title/body/category fails
+  await assertSucceeds(userRoot.collection("notifications").doc("n1").update({ read: true }));
+  await assertFails(
+    userRoot.collection("notifications").doc("n1").update({
+      title: "Tampered alert title",
+      read: true,
+    })
+  );
+});
+
+// Case 27
+test("27. Saved-only analyses query, immutable analysisTimestamp, enum allowlists, and list type guards", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const userRoot = alice.collection("users").doc(ALICE_UID);
+  const ts = safePastDate(10000);
+
+  await assertSucceeds(userRoot.set(validProfile(ALICE_UID, ts)));
+  await assertSucceeds(userRoot.collection("analyses").doc("a1").set({ ...validAnalysis(ts), saved: true }));
+
+  // Kotlin-mirrored saved-only ordered query succeeds for owner, fails for Bob
+  await assertSucceeds(
+    userRoot
+      .collection("analyses")
+      .where("saved", "==", true)
+      .orderBy("analysisTimestamp", "desc")
+      .limit(50)
+      .get()
+  );
+  await assertFails(
+    bob
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("analyses")
+      .where("saved", "==", true)
+      .orderBy("analysisTimestamp", "desc")
+      .limit(50)
+      .get()
+  );
+
+  // Mutating analysisTimestamp on update is blocked
+  await assertFails(
+    userRoot.collection("analyses").doc("a1").update({
+      analysisTimestamp: Date.now() - 1000,
+      updatedAt: safePastDate(1000),
+    })
+  );
+
+  // Invalid enums or non-string list entries are rejected
+  await assertFails(
+    userRoot.collection("analyses").doc("bad_enum").set({
+      ...validAnalysis(ts),
+      syncStatus: "UNKNOWN_STATUS",
+    })
+  );
+  await assertFails(
+    userRoot.collection("analyses").doc("bad_list").set({
+      ...validAnalysis(ts),
+      threatCategories: [12345],
+    })
+  );
+});
+
+// Case 28
+test("28. Atomic consent + preference + profile batch update succeeds and oversized IDs are rejected", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const userRoot = alice.collection("users").doc(ALICE_UID);
+  const ts = safePastDate(10000);
+
+  await assertSucceeds(userRoot.set(validProfile(ALICE_UID, ts)));
+  await assertSucceeds(userRoot.collection("preferences").doc("main").set(validPreferences(ts)));
+
+  const batch = alice.batch();
+  batch.update(userRoot.collection("preferences").doc("main"), {
+    externalAiConsentGranted: false,
+    aiAssistedAnalysis: false,
+    updatedAt: safePastDate(1000),
+  });
+  batch.update(userRoot, {
+    aiConsentGranted: false,
+    updatedAt: safePastDate(1000),
+  });
+  batch.set(userRoot.collection("consents").doc("ai_revoke_1"), {
+    consentType: "EXTERNAL_GEMINI_AI",
+    granted: false,
+    policyVersion: "2.0",
+    recordedAt: Date.now() - 1000,
+    schemaVersion: 1,
+    updatedAt: safePastDate(1000),
+  });
+  await assertSucceeds(batch.commit());
+
+  // Oversized doc ID (> 128 chars) is blocked by isValidId
+  await assertFails(
+    userRoot.collection("analyses").doc("x".repeat(129)).set(validAnalysis(safePastDate(1000)))
+  );
+});

@@ -36,7 +36,8 @@ enum class ProcessingMode {
 enum class SyncStatus {
     LOCAL_ONLY,
     PENDING_SYNC,
-    SYNCED
+    SYNCED,
+    RETRY_REQUIRED
 }
 
 @Serializable

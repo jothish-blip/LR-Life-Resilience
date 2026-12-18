@@ -39,6 +39,16 @@ service cloud.firestore {
       return val is timestamp && val <= request.time;
     }
 
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128;
+    }
+
+    function isStringList(val, maxLen) {
+      return val is list &&
+        val.size() <= maxLen &&
+        (val.size() == 0 || val[0] is string);
+    }
+
     function isValidUserProfile(data, uid) {
       return data.keys().hasOnly([
         'uid', 'firstName', 'lastName', 'age', 'ageEligible', 'country',
@@ -69,7 +79,7 @@ service cloud.firestore {
       isOptionalString(data, 'discoverySource', 80) &&
       isOptionalString(data, 'photoStoragePath', 256) &&
       isOptionalString(data, 'photoDownloadUrl', 512) &&
-      (!('linkedProviders' in data) || (data.linkedProviders is list && data.linkedProviders.size() <= 5)) &&
+      (!('linkedProviders' in data) || isStringList(data.linkedProviders, 5)) &&
       data.onboardingCompleted is bool &&
       data.privacyAcknowledged is bool &&
       data.aiConsentGranted is bool &&
@@ -128,24 +138,32 @@ service cloud.firestore {
         'processingMode', 'analysisTimestamp', 'saved', 'syncStatus',
         'schemaVersion', 'createdAt', 'updatedAt'
       ]) &&
-      isNonEmptyString(data.contentType, 40) &&
+      data.contentType in [
+        'MESSAGE', 'URL', 'CALL_NUMBER', 'APPLICATION_APK',
+        'QR_CODE', 'PAYMENT_UPI', 'EMAIL', 'SCREENSHOT', 'IDENTITY_LOGIN'
+      ] &&
       isNonEmptyString(data.sanitizedTitle, 120) &&
-      isNonEmptyString(data.assessment, 40) &&
-      data.threatCategories is list && data.threatCategories.size() <= 12 &&
+      data.assessment in [
+        'HIGH_RISK', 'POTENTIAL_RISK', 'NO_OBVIOUS_RISK',
+        'INSUFFICIENT_INFORMATION', 'ANALYSIS_UNAVAILABLE'
+      ] &&
+      isStringList(data.threatCategories, 12) &&
       data.summary is string && data.summary.size() <= 800 &&
       data.whyItMatters is string && data.whyItMatters.size() <= 600 &&
-      data.observedIndicators is list && data.observedIndicators.size() <= 25 &&
-      data.inferredIndicators is list && data.inferredIndicators.size() <= 25 &&
-      data.recommendedActions is list && data.recommendedActions.size() <= 25 &&
-      data.verificationSteps is list && data.verificationSteps.size() <= 25 &&
-      data.limitations is list && data.limitations.size() <= 25 &&
-      data.evidenceSources is list && data.evidenceSources.size() <= 20 &&
-      data.extractedArtifacts is list && data.extractedArtifacts.size() <= 25 &&
+      isStringList(data.observedIndicators, 25) &&
+      isStringList(data.inferredIndicators, 25) &&
+      isStringList(data.recommendedActions, 25) &&
+      isStringList(data.verificationSteps, 25) &&
+      isStringList(data.limitations, 25) &&
+      isStringList(data.evidenceSources, 20) &&
+      isStringList(data.extractedArtifacts, 25) &&
       data.technicalDetails is string && data.technicalDetails.size() <= 1600 &&
-      isNonEmptyString(data.processingMode, 40) &&
+      data.processingMode in [
+        'LOCAL_ONLY', 'LOCAL_OFFLINE', 'HYBRID_LOCAL_AND_AI', 'LOCAL_FALLBACK_AI_ERROR'
+      ] &&
       data.analysisTimestamp is int && data.analysisTimestamp >= 0 &&
       data.saved is bool &&
-      isNonEmptyString(data.syncStatus, 32) &&
+      data.syncStatus in ['LOCAL_ONLY', 'PENDING_SYNC', 'SYNCED', 'RETRY_REQUIRED'] &&
       data.schemaVersion is int && data.schemaVersion >= 1 &&
       isValidTimestamp(data.createdAt) &&
       isValidTimestamp(data.updatedAt);
@@ -234,92 +252,130 @@ service cloud.firestore {
       isValidTimestamp(data.createdAt);
     }
 
-    // Strict per-UID user root & subcollections with email-verified and DELETING guards
+    // Strict per-UID user root & subcollections with email-verified, tombstone, and DELETING guards
     match /users/{uid} {
-      allow get: if isOwnerVerified(uid);
+      allow get: if isOwnerVerified(uid) && isValidId(uid);
       allow list: if false;
       allow create: if isOwnerVerified(uid) &&
+        isValidId(uid) &&
         isValidUserProfile(request.resource.data, uid) &&
-        request.resource.data.accountStatus == 'ACTIVE';
+        request.resource.data.accountStatus == 'ACTIVE' &&
+        !exists(/databases/$(database)/documents/deletionTombstones/$(uid));
       allow update: if isOwnerVerified(uid) &&
+        isValidId(uid) &&
         resource.data.accountStatus != 'DELETING' &&
         isValidUserProfile(request.resource.data, uid) &&
         request.resource.data.uid == resource.data.uid &&
         request.resource.data.createdAt == resource.data.createdAt;
-      allow delete: if isOwnerVerified(uid);
+      allow delete: if isOwnerVerified(uid) && isValidId(uid);
 
       match /preferences/{prefId} {
         allow get, list: if isOwnerVerified(uid);
         allow create, update: if isOwnerVerified(uid) &&
-          isAccountNotDeleting(uid) &&
           prefId == 'main' &&
-          isValidPreferences(request.resource.data);
-        allow delete: if isOwnerVerified(uid);
+          isValidPreferences(request.resource.data) &&
+          isAccountNotDeleting(uid);
+        allow delete: if isOwnerVerified(uid) && isValidId(prefId);
       }
 
       match /analyses/{analysisId} {
         allow get, list: if isOwnerVerified(uid);
         allow create: if isOwnerVerified(uid) &&
-          isAccountNotDeleting(uid) &&
-          isValidAnalysis(request.resource.data);
-        allow update: if isOwnerVerified(uid) &&
-          isAccountNotDeleting(uid) &&
+          isValidId(analysisId) &&
           isValidAnalysis(request.resource.data) &&
-          request.resource.data.createdAt == resource.data.createdAt;
-        allow delete: if isOwnerVerified(uid);
+          isAccountNotDeleting(uid);
+        allow update: if isOwnerVerified(uid) &&
+          isValidId(analysisId) &&
+          isValidAnalysis(request.resource.data) &&
+          request.resource.data.createdAt == resource.data.createdAt &&
+          request.resource.data.analysisTimestamp == resource.data.analysisTimestamp &&
+          isAccountNotDeleting(uid);
+        allow delete: if isOwnerVerified(uid) && isValidId(analysisId);
       }
 
       match /trustedContacts/{contactId} {
         allow get, list: if isOwnerVerified(uid);
         allow create: if isOwnerVerified(uid) &&
-          isAccountNotDeleting(uid) &&
-          isValidTrustedContact(request.resource.data);
-        allow update: if isOwnerVerified(uid) &&
-          isAccountNotDeleting(uid) &&
+          isValidId(contactId) &&
           isValidTrustedContact(request.resource.data) &&
-          request.resource.data.createdAt == resource.data.createdAt;
-        allow delete: if isOwnerVerified(uid);
+          isAccountNotDeleting(uid);
+        allow update: if isOwnerVerified(uid) &&
+          isValidId(contactId) &&
+          isValidTrustedContact(request.resource.data) &&
+          request.resource.data.createdAt == resource.data.createdAt &&
+          request.resource.data.addedAt == resource.data.addedAt &&
+          isAccountNotDeleting(uid);
+        allow delete: if isOwnerVerified(uid) && isValidId(contactId);
       }
 
       match /safetyChecklists/{checklistDocId} {
         allow get, list: if isOwnerVerified(uid);
         allow create, update: if isOwnerVerified(uid) &&
-          isAccountNotDeleting(uid) &&
-          isValidChecklist(request.resource.data);
-        allow delete: if isOwnerVerified(uid);
+          isValidId(checklistDocId) &&
+          isValidChecklist(request.resource.data) &&
+          isAccountNotDeleting(uid);
+        allow delete: if isOwnerVerified(uid) && isValidId(checklistDocId);
       }
 
       match /consents/{consentId} {
         allow get, list: if isOwnerVerified(uid);
         allow create, update: if isOwnerVerified(uid) &&
-          isAccountNotDeleting(uid) &&
-          isValidConsent(request.resource.data);
-        allow delete: if isOwnerVerified(uid);
+          isValidId(consentId) &&
+          isValidConsent(request.resource.data) &&
+          isAccountNotDeleting(uid);
+        allow delete: if isOwnerVerified(uid) && isValidId(consentId);
       }
 
       match /reports/{reportId} {
         allow get, list: if isOwnerVerified(uid);
         allow create: if isOwnerVerified(uid) &&
-          isAccountNotDeleting(uid) &&
-          isValidReport(request.resource.data);
-        allow update: if isOwnerVerified(uid) &&
-          isAccountNotDeleting(uid) &&
+          isValidId(reportId) &&
           isValidReport(request.resource.data) &&
-          request.resource.data.createdAt == resource.data.createdAt;
-        allow delete: if isOwnerVerified(uid);
+          isAccountNotDeleting(uid);
+        allow update: if isOwnerVerified(uid) &&
+          isValidId(reportId) &&
+          isValidReport(request.resource.data) &&
+          request.resource.data.createdAt == resource.data.createdAt &&
+          isAccountNotDeleting(uid);
+        allow delete: if isOwnerVerified(uid) && isValidId(reportId);
       }
 
       match /notifications/{notificationId} {
         allow get, list: if isOwnerVerified(uid);
         allow create: if isOwnerVerified(uid) &&
-          isAccountNotDeleting(uid) &&
-          isValidNotification(request.resource.data);
-        allow update: if isOwnerVerified(uid) &&
-          isAccountNotDeleting(uid) &&
+          isValidId(notificationId) &&
           isValidNotification(request.resource.data) &&
-          request.resource.data.createdAt == resource.data.createdAt;
-        allow delete: if isOwnerVerified(uid);
+          isAccountNotDeleting(uid);
+        allow update: if isOwnerVerified(uid) &&
+          isValidId(notificationId) &&
+          isValidNotification(request.resource.data) &&
+          request.resource.data.createdAt == resource.data.createdAt &&
+          request.resource.data.title == resource.data.title &&
+          request.resource.data.body == resource.data.body &&
+          request.resource.data.category == resource.data.category &&
+          request.resource.data.schemaVersion == resource.data.schemaVersion &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']) &&
+          isAccountNotDeleting(uid);
+        allow delete: if isOwnerVerified(uid) && isValidId(notificationId);
       }
+    }
+
+    function isValidDeletionTombstone(data) {
+      return data.keys().hasOnly(['status', 'schemaVersion', 'createdAt']) &&
+        data.keys().hasAll(['status', 'schemaVersion', 'createdAt']) &&
+        data.status == 'DELETED' &&
+        data.schemaVersion is int &&
+        data.schemaVersion >= 1 &&
+        isValidTimestamp(data.createdAt);
+    }
+
+    // Permanent client-side account deletion tombstone (zero PII, immutable once created)
+    match /deletionTombstones/{uid} {
+      allow get: if isOwnerVerified(uid);
+      allow list: if false;
+      allow create: if isOwnerVerified(uid) &&
+        isValidDeletionTombstone(request.resource.data);
+      allow update, delete: if false;
     }
 
     // Default deny everything else

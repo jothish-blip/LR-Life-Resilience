@@ -110,12 +110,16 @@ fun CloudSyncStatusChip(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalLrColors.current
-    val (label, icon) = when (syncBanner) {
-        CloudSyncStatusBanner.SYNCED -> "Synced" to Icons.Outlined.CloudDone
-        CloudSyncStatusBanner.SYNCING -> "Syncing" to Icons.Outlined.CloudSync
-        CloudSyncStatusBanner.OFFLINE_MEMORY_ONLY -> "Offline" to Icons.Outlined.CloudOff
-        CloudSyncStatusBanner.PERMISSION_DENIED -> "Permission check" to Icons.Outlined.Security
-        CloudSyncStatusBanner.ERROR -> "Sync issue" to Icons.Outlined.CloudOff
+    val label = syncBanner.toUserFacingLabel()
+    val icon = when (syncBanner) {
+        CloudSyncStatusBanner.SYNCED,
+        CloudSyncStatusBanner.CONFLICT_RECOVERED -> Icons.Outlined.CloudDone
+        CloudSyncStatusBanner.SYNCING -> Icons.Outlined.CloudSync
+        CloudSyncStatusBanner.OFFLINE_MEMORY_ONLY,
+        CloudSyncStatusBanner.RETRY_REQUIRED,
+        CloudSyncStatusBanner.ERROR -> Icons.Outlined.CloudOff
+        CloudSyncStatusBanner.PERMISSION_DENIED,
+        CloudSyncStatusBanner.SESSION_EXPIRED -> Icons.Outlined.Security
     }
     Surface(
         shape = RoundedCornerShape(6.dp),

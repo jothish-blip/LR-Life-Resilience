@@ -47,6 +47,11 @@ sealed interface AuthSessionState {
     data class AccountDisabled(val reason: String) : AuthSessionState
     data class AuthUnavailable(val reason: String) : AuthSessionState
     data class AccountDeletionInProgress(val stageMessage: String) : AuthSessionState
+    data class AccountDeletionTombstoned(
+        val user: AuthUserSummary,
+        val reason: String,
+        val sessionGeneration: Long
+    ) : AuthSessionState
 }
 
 sealed interface AuthOperationOutcome {

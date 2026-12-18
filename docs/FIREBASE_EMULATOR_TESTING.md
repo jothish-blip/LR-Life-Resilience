@@ -15,7 +15,7 @@ LR validates Firestore backend rules locally without cloud writes or billing usi
 
 ---
 
-## 2. Running the 20-Case Security Rules Suite (`/firestore.test.js`)
+## 2. Running the 28-Case Security Rules Suite (`/firestore.test.js`)
 
 Start the Firestore emulator once (detached) if not already listening on `127.0.0.1:8085`:
 
@@ -32,7 +32,7 @@ FIRESTORE_EMULATOR_HOST="127.0.0.1:8085" node --test firestore.test.js
 
 ---
 
-## 3. Coverage Matrix (All 20 Scenarios Passing)
+## 3. Coverage Matrix (All 28 Scenarios Passing)
 
 1. Unauthenticated reads rejected across `users/{uid}`, `/users`, subcollections, and unknown paths.
 2. Unauthenticated writes rejected across `users/{uid}` and subcollections.
@@ -54,3 +54,11 @@ FIRESTORE_EMULATOR_HOST="127.0.0.1:8085" node --test firestore.test.js
 18. Enforces `accountStatus == 'DELETING'` lock (blocks subcollection creates/updates and profile revert `DELETING -> ACTIVE`, while permitting owner `delete` across subcollections and user root).
 19. Undefined root collections (`/admin`, `/public`, `/config`) denied by default-deny rule.
 20. Arbitrary unmodeled subcollections (`/users/{uid}/privateVault`) denied by default-deny rule.
+21. Orphaned subcollection writes fail when `/users/{uid}` does not exist yet.
+22. Atomic onboarding `WriteBatch` creates profile, preferences, consents, and welcome notification together.
+23. Deletion tombstones allow owner create/get and block listing, cross-user access, and mutation/deletion.
+24. Deletion tombstones reject PII fields (`email`), invalid status, or future timestamps.
+25. Tombstoned UID cannot recreate `/users/{uid}` profile after deletion.
+26. Partial updates across `users/{uid}`, `preferences/main`, `reports`, and `notifications` enforce immutability (only `read` mutable on notifications; invalid report status, >1200 summary, and `createdAt` changes rejected).
+27. Kotlin-mirrored saved-only `analyses` query (`where("saved", "==", true).orderBy("analysisTimestamp", "desc").limit(50)`) succeeds for owner, fails cross-user, rejects immutable `analysisTimestamp` mutation, invalid enums, and non-string list entries.
+28. Atomic consent + preference + profile `WriteBatch` update succeeds and oversized document IDs (`> 128` chars) fail `isValidId`.

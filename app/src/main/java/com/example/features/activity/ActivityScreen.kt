@@ -50,11 +50,13 @@ import com.example.core.design.LrConfirmDialog
 import com.example.core.design.LrEmptyState
 import com.example.core.design.LrRiskBadge
 import com.example.core.design.LrSearchField
+import com.example.core.design.LrSecondaryButton
 import com.example.core.design.LrTopBar
 import com.example.core.localization.LrStrings
 import com.example.domain.model.AnalysisResult
 import com.example.domain.model.AnalysisType
 import com.example.domain.model.AssessmentLevel
+import com.example.domain.model.SyncStatus
 import com.example.ui.theme.LocalLrColors
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -70,7 +72,16 @@ fun ActivityScreen(
     onDeleteRecord: (String) -> Unit,
     onDeleteRecords: (List<String>) -> Unit,
     onClearAll: () -> Unit,
-    onAnalyzeNow: () -> Unit
+    onAnalyzeNow: () -> Unit,
+    savedOnlyFilter: Boolean = false,
+    hasMoreRecords: Boolean = false,
+    isLoadingMore: Boolean = false,
+    loadMoreError: String? = null,
+    onToggleSavedOnly: (Boolean) -> Unit = {},
+    onLoadMore: () -> Unit = {},
+    onRetryLoadMore: () -> Unit = {},
+    operationBanner: String? = null,
+    onDismissOperationBanner: () -> Unit = {}
 ) {
     val colors = LocalLrColors.current
     val context = LocalContext.current
@@ -127,8 +138,8 @@ fun ActivityScreen(
 
     if (showClearDialog) {
         LrConfirmDialog(
-            title = "Clear all analysis history?",
-            message = "This permanently removes all saved analysis records from this device.",
+            title = "Clear all cloud analysis history?",
+            message = "This permanently deletes all saved analysis records from your cloud account.",
             confirmText = "Clear all",
             dismissText = "Cancel",
             onConfirm = {
@@ -205,6 +216,25 @@ fun ActivityScreen(
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        if (!operationBanner.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = colors.secondaryBackground,
+                                border = BorderStroke(1.dp, colors.primaryText),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onDismissOperationBanner() }
+                                    .testTag("activity_operation_banner")
+                            ) {
+                                Text(
+                                    text = "$operationBanner (Tap to dismiss)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.primaryText,
+                                    modifier = Modifier.padding(12.dp)
+                                )
+                            }
+                        }
+
                         if (!historyEnabled) {
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
@@ -260,6 +290,20 @@ fun ActivityScreen(
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            FilterChip(
+                                selected = savedOnlyFilter,
+                                onClick = { onToggleSavedOnly(!savedOnlyFilter) },
+                                label = { Text("Saved only", style = MaterialTheme.typography.labelSmall) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = colors.primaryButton,
+                                    selectedLabelColor = colors.primaryButtonText,
+                                    containerColor = colors.secondaryBackground,
+                                    labelColor = colors.primaryText
+                                ),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("activity_saved_only_chip")
+                            )
                             listOf(
                                 "ALL" to "All risk levels",
                                 AssessmentLevel.HIGH_RISK.name to strings.assessmentHighRisk,
@@ -372,6 +416,52 @@ fun ActivityScreen(
                     }
                 }
 
+                if (hasMoreRecords || isLoadingMore || !loadMoreError.isNullOrBlank()) {
+                    item(key = "activity_pagination_footer") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (!loadMoreError.isNullOrBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = colors.secondaryBackground,
+                                    border = BorderStroke(1.dp, colors.border),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = loadMoreError,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.secondaryText,
+                                        modifier = Modifier.padding(12.dp)
+                                    )
+                                }
+                                LrSecondaryButton(
+                                    text = "Retry loading older records",
+                                    onClick = onRetryLoadMore,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    testTag = "activity_retry_load_more_button"
+                                )
+                            } else if (isLoadingMore) {
+                                Text(
+                                    text = "Loading older records...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.mutedText
+                                )
+                            } else if (hasMoreRecords) {
+                                LrSecondaryButton(
+                                    text = "Load older records",
+                                    onClick = onLoadMore,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    testTag = "activity_load_more_button"
+                                )
+                            }
+                        }
+                    }
+                }
+
                 item { Spacer(modifier = Modifier.height(24.dp)) }
             }
         }
@@ -440,7 +530,25 @@ private fun ActivityItemCard(
                     color = colors.mutedText
                 )
                 Spacer(modifier = Modifier.height(8.dp))
-                LrRiskBadge(assessment = record.assessment, label = badgeLabel)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    LrRiskBadge(assessment = record.assessment, label = badgeLabel)
+                    if (record.syncStatus != SyncStatus.SYNCED) {
+                        val syncText = when (record.syncStatus) {
+                            SyncStatus.PENDING_SYNC -> "Pending sync"
+                            SyncStatus.RETRY_REQUIRED -> "Retry required"
+                            SyncStatus.LOCAL_ONLY -> "Local only"
+                            SyncStatus.SYNCED -> "Synced"
+                        }
+                        Text(
+                            text = syncText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.mutedText
+                        )
+                    }
+                }
             }
             if (!selectionMode) {
                 IconButton(onClick = onDelete) {

@@ -100,10 +100,10 @@
         "evidenceSources": { "type": "array", "items": { "type": "string" } },
         "extractedArtifacts": { "type": "array", "items": { "type": "string" } },
         "technicalDetails": { "type": "string" },
-        "processingMode": { "type": "string" },
+        "processingMode": { "type": "string", "enum": ["LOCAL_ONLY", "LOCAL_OFFLINE", "HYBRID_LOCAL_AND_AI", "LOCAL_FALLBACK_AI_ERROR"] },
         "analysisTimestamp": { "type": "integer" },
         "saved": { "type": "boolean" },
-        "syncStatus": { "type": "string" },
+        "syncStatus": { "type": "string", "enum": ["LOCAL_ONLY", "PENDING_SYNC", "SYNCED", "RETRY_REQUIRED"] },
         "schemaVersion": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -203,6 +203,17 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["title", "body", "category", "read", "schemaVersion", "createdAt"]
+    },
+    "DeletionTombstoneDoc": {
+      "title": "DeletionTombstoneDoc",
+      "description": "Immutable zero-PII tombstone locking deleted UIDs against stale-token profile recreation.",
+      "type": "object",
+      "properties": {
+        "status": { "type": "string", "enum": ["DELETED"] },
+        "schemaVersion": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["status", "schemaVersion", "createdAt"]
     }
   },
   "firestore": {
@@ -237,6 +248,10 @@
     "/users/{uid}/notifications/{notificationId}": {
       "schema": { "$ref": "#/entities/NotificationRecordDoc" },
       "description": "Account-scoped security notification feed."
+    },
+    "/deletionTombstones/{uid}": {
+      "schema": { "$ref": "#/entities/DeletionTombstoneDoc" },
+      "description": "Immutable permanent account-deletion lock scoped strictly to deleted UID."
     }
   }
 }

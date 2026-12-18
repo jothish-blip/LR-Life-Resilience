@@ -27,6 +27,7 @@ class UniversalAnalysisCoordinator(
     private val geminiEngine: GeminiSafetyEngine,
     private val isAppCheckReady: suspend () -> Boolean = { AppCheckHelper.ensureValidAppCheckToken().isSuccess },
     private val isNetworkOnline: () -> Boolean = { ConnectivityHelper.isOnline(context) },
+    private val canDispatchExternalAi: () -> Boolean = { true },
     private val onSaveResult: (suspend (AnalysisResult) -> Unit)? = null
 ) {
 
@@ -153,6 +154,13 @@ class UniversalAnalysisCoordinator(
         var aiBanner: String? = null
         val finalResult = if (aiRequested) {
             when {
+                !canDispatchExternalAi() -> {
+                    aiBanner = "AI consent was revoked or account session changed; showing local deterministic checks."
+                    baseResult.copy(
+                        limitations = (baseResult.limitations +
+                            "Cloud AI skipped because external AI consent or active session verification changed.").distinct()
+                    )
+                }
                 !isAppCheckReady() -> {
                     aiBanner = "Cloud AI attestation is unavailable in this build; showing local deterministic checks."
                     baseResult.copy(

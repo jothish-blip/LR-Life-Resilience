@@ -28,7 +28,48 @@ enum class CloudSyncStatusBanner {
     SYNCING,
     OFFLINE_MEMORY_ONLY,
     PERMISSION_DENIED,
-    ERROR
+    RETRY_REQUIRED,
+    SESSION_EXPIRED,
+    CONFLICT_RECOVERED,
+    ERROR;
+
+    fun toUserFacingLabel(): String = when (this) {
+        SYNCED -> "Synced"
+        SYNCING -> "Syncing"
+        OFFLINE_MEMORY_ONLY -> "Offline"
+        PERMISSION_DENIED -> "Permission check"
+        RETRY_REQUIRED -> "Retry sync"
+        SESSION_EXPIRED -> "Session expired"
+        CONFLICT_RECOVERED -> "Sync recovered"
+        ERROR -> "Sync issue"
+    }
+}
+
+object CloudSyncMetadataResolver {
+    fun combineBanners(banners: Collection<CloudSyncStatusBanner>): CloudSyncStatusBanner {
+        if (banners.isEmpty()) return CloudSyncStatusBanner.SYNCED
+        val priority = listOf(
+            CloudSyncStatusBanner.PERMISSION_DENIED,
+            CloudSyncStatusBanner.SESSION_EXPIRED,
+            CloudSyncStatusBanner.RETRY_REQUIRED,
+            CloudSyncStatusBanner.ERROR,
+            CloudSyncStatusBanner.OFFLINE_MEMORY_ONLY,
+            CloudSyncStatusBanner.SYNCING,
+            CloudSyncStatusBanner.CONFLICT_RECOVERED,
+            CloudSyncStatusBanner.SYNCED
+        )
+        return priority.firstOrNull { it in banners } ?: CloudSyncStatusBanner.SYNCED
+    }
+}
+
+sealed interface CloudOperationState {
+    data object Idle : CloudOperationState
+    data class Saving(val operationLabel: String) : CloudOperationState
+    data class Succeeded(val message: String? = null) : CloudOperationState
+    data class PermissionDenied(val reason: String) : CloudOperationState
+    data class SessionExpired(val reason: String) : CloudOperationState
+    data class NetworkUnavailable(val reason: String) : CloudOperationState
+    data class Failed(val reason: String) : CloudOperationState
 }
 
 @Keep
@@ -91,6 +132,40 @@ data class CloudUserProfile(
     }.filterValues { it != null }.mapValues { it.value!! }
 
     companion object {
+        fun toProfileDetailsUpdateMap(
+            firstName: String,
+            lastName: String,
+            age: Int,
+            country: String,
+            stateOrRegion: String,
+            cityOrTown: String?,
+            profession: String,
+            discoverySource: String?,
+            preferredLanguage: AppLanguage
+        ): Map<String, Any> {
+            val cleanCity = cityOrTown?.trim()?.take(80)?.takeIf { it.isNotBlank() }
+            val cleanDiscovery = discoverySource?.trim()?.take(80)?.takeIf { it.isNotBlank() }
+            return mapOf(
+                "firstName" to InputSanitizer.sanitizeInput(firstName, 80),
+                "lastName" to InputSanitizer.sanitizeInput(lastName, 80),
+                "age" to age,
+                "ageEligible" to (age >= 18),
+                "country" to InputSanitizer.sanitizeInput(country, 80).ifBlank { "India" },
+                "stateOrRegion" to InputSanitizer.sanitizeInput(stateOrRegion, 80),
+                "cityOrTown" to (cleanCity ?: FieldValue.delete()),
+                "profession" to InputSanitizer.sanitizeInput(profession, 80),
+                "discoverySource" to (cleanDiscovery ?: FieldValue.delete()),
+                "preferredLanguage" to preferredLanguage.code,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        }
+
+        fun toClearAvatarUpdateMap(): Map<String, Any> = mapOf(
+            "photoStoragePath" to FieldValue.delete(),
+            "photoDownloadUrl" to FieldValue.delete(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+
         fun fromSnapshot(doc: DocumentSnapshot): CloudUserProfile? {
             if (!doc.exists()) return null
             val data = doc.getData(DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) ?: return null
@@ -485,6 +560,29 @@ data class CloudIncidentReport(
                 put("createdAt", FieldValue.serverTimestamp())
                 put("updatedAt", FieldValue.serverTimestamp())
             }.filterValues { it != null }.mapValues { it.value!! }
+        }
+
+        fun toUpdateMap(
+            title: String,
+            category: String,
+            rawNotes: String,
+            referenceNumber: String?,
+            status: String = "DRAFT"
+        ): Map<String, Any> {
+            val safeSummary = SensitiveDataRedactor.redactForPolicy(
+                InputSanitizer.sanitizeInput(rawNotes, 1200),
+                SanitizationPolicy.FUTURE_CLOUD_SYNC,
+                maskContactIdentifiers = true
+            ).sanitizedText.take(1200)
+            val cleanRef = referenceNumber?.trim()?.take(64)?.takeIf { it.isNotBlank() }
+            return mapOf(
+                "title" to InputSanitizer.sanitizeInput(title, 120).ifBlank { "Cyber Incident Draft" },
+                "category" to InputSanitizer.sanitizeInput(category, 60).ifBlank { "General" },
+                "sanitizedSummary" to safeSummary,
+                "referenceNumber" to (cleanRef ?: FieldValue.delete()),
+                "status" to if (status == "SUBMITTED") "SUBMITTED" else "DRAFT",
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
         }
 
         fun fromSnapshot(doc: DocumentSnapshot): CloudIncidentReport? {

@@ -12,6 +12,7 @@ import com.example.core.authentication.AuthSessionState
 import com.example.core.authentication.AuthUserSummary
 import com.example.core.authentication.AuthValidators
 import com.example.core.authentication.PhoneCodeStartResult
+import com.example.core.common.ConnectivityHelper
 import com.example.core.common.LrNotificationHelper
 import com.example.core.firebase.FirebaseProvider
 import com.example.core.firebase.RemoteConfigHelper
@@ -22,6 +23,8 @@ import com.example.data.local.DevicePreferencesRepository
 import com.example.data.local.UserPreferences
 import com.example.data.model.CloudIncidentReport
 import com.example.data.model.CloudNotificationRecord
+import com.example.data.model.CloudOperationState
+import com.example.data.model.CloudSyncMetadataResolver
 import com.example.data.model.CloudSyncStatusBanner
 import com.example.data.model.CloudUserPreferences
 import com.example.data.model.CloudUserProfile
@@ -43,10 +46,13 @@ import com.example.domain.model.AnalysisResult
 import com.example.domain.model.AnalysisType
 import com.example.domain.model.ApkInspectionMetadata
 import com.example.domain.model.ConsentRecord
+import com.example.domain.model.SyncStatus
 import com.example.domain.model.TrustedContact
 import com.example.ui.theme.ThemeMode
 import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
 import com.google.firebase.auth.PhoneAuthProvider
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -58,7 +64,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 sealed interface AnalysisUiState {
@@ -67,7 +75,9 @@ sealed interface AnalysisUiState {
     data class Success(
         val result: AnalysisResult,
         val aiErrorBanner: String? = null,
-        val redactedTypes: List<String> = emptyList()
+        val redactedTypes: List<String> = emptyList(),
+        val cloudSaveError: String? = null,
+        val cloudSavedConfirmed: Boolean = false
     ) : AnalysisUiState
     data class Error(val message: String) : AnalysisUiState
 }
@@ -84,7 +94,8 @@ data class PersonalizedOnboardingDraft(
     val profession: String = "",
     val discoverySource: String = "",
     val privacyAcknowledged: Boolean = false,
-    val aiConsentGranted: Boolean = false
+    val aiConsentGranted: Boolean = false,
+    val saveAnalysisHistory: Boolean = false
 )
 
 sealed interface AccountDeletionStatus {
@@ -107,20 +118,24 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
     private val legacyMigrationManager = LegacyRoomMigrationManager(application.applicationContext, cloudRepo)
     private val geminiEngine = GeminiSafetyEngine()
 
+    @Volatile
+    private var lastAnalysisSaveError: String? = null
+    @Volatile
+    private var lastAnalysisSaveConfirmed: Boolean = false
+
     private val coordinator = UniversalAnalysisCoordinator(
         context = application.applicationContext,
         repository = null,
         geminiEngine = geminiEngine,
-        onSaveResult = { sanitizedResult ->
-            val uid = activeUid
-            val gen = sessionGeneration.get()
-            if (!uid.isNullOrBlank() &&
-                sessionGeneration.get() == gen &&
+        canDispatchExternalAi = {
+            !isAccountDeletingOrTombstoned() &&
                 _cloudPreferencesLoaded.value &&
-                _preferences.value.saveAnalysisHistory
-            ) {
-                cloudRepo.saveAnalysis(uid, sanitizedResult)
-            }
+                !_preferences.value.localOnlyProcessing &&
+                _preferences.value.aiAssistedAnalysis &&
+                _preferences.value.externalAiConsentGranted
+        },
+        onSaveResult = { sanitizedResult ->
+            persistAnalysisFromCoordinator(sanitizedResult)
         }
     )
 
@@ -128,6 +143,14 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
     @Volatile
     private var activeUid: String? = null
     private var sessionJobs = mutableListOf<Job>()
+    private var analysesListenerJob: Job? = null
+    private val streamBanners = ConcurrentHashMap<String, CloudSyncStatusBanner>()
+    @Volatile
+    private var hasRunSessionRetentionPrune: Boolean = false
+    @Volatile
+    private var lastAnalysesCursor: DocumentSnapshot? = null
+    private var paginatedOlderAnalyses: List<AnalysisResult> = emptyList()
+    private var latestHeadAnalyses: List<AnalysisResult> = emptyList()
     private var lastResendToken: PhoneAuthProvider.ForceResendingToken? = null
 
     val deviceSettings: StateFlow<DeviceOnlySettings> = devicePrefsRepo.settings.stateIn(
@@ -232,6 +255,21 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
     private val _accountDeletionStatus = MutableStateFlow<AccountDeletionStatus>(AccountDeletionStatus.Idle)
     val accountDeletionStatus: StateFlow<AccountDeletionStatus> = _accountDeletionStatus.asStateFlow()
 
+    private val _cloudOperationState = MutableStateFlow<CloudOperationState>(CloudOperationState.Idle)
+    val cloudOperationState: StateFlow<CloudOperationState> = _cloudOperationState.asStateFlow()
+
+    private val _hasMoreAnalyses = MutableStateFlow(false)
+    val hasMoreAnalyses: StateFlow<Boolean> = _hasMoreAnalyses.asStateFlow()
+
+    private val _isLoadingMoreAnalyses = MutableStateFlow(false)
+    val isLoadingMoreAnalyses: StateFlow<Boolean> = _isLoadingMoreAnalyses.asStateFlow()
+
+    private val _analysesLoadError = MutableStateFlow<String?>(null)
+    val analysesLoadError: StateFlow<String?> = _analysesLoadError.asStateFlow()
+
+    private val _savedOnlyFilter = MutableStateFlow(false)
+    val savedOnlyFilter: StateFlow<Boolean> = _savedOnlyFilter.asStateFlow()
+
     val remoteConfig: StateFlow<RemoteConfigSnapshot> = RemoteConfigHelper.snapshot
 
     private var activeAnalysisJob: Job? = null
@@ -249,6 +287,81 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun isSameSession(originUid: String?, originGen: Long): Boolean =
         !originUid.isNullOrBlank() && activeUid == originUid && sessionGeneration.get() == originGen
+
+    private fun isAccountDeletingOrTombstoned(): Boolean {
+        val state = _sessionState.value
+        if (state is AuthSessionState.AccountDeletionInProgress ||
+            state is AuthSessionState.AccountDeletionTombstoned
+        ) {
+            return true
+        }
+        return _cloudProfile.value?.accountStatus.equals("DELETING", ignoreCase = true)
+    }
+
+    private fun verifyWriteOwnership(originUid: String?, originGen: Long): String? {
+        val uid = originUid?.takeIf { it.isNotBlank() } ?: return null
+        if (!isSameSession(uid, originGen)) return null
+        if (isAccountDeletingOrTombstoned()) return null
+        return uid
+    }
+
+    fun clearCloudOperationState() {
+        _cloudOperationState.value = CloudOperationState.Idle
+    }
+
+    private fun publishStreamBanner(streamKey: String, banner: CloudSyncStatusBanner) {
+        streamBanners[streamKey] = banner
+        _syncBanner.value = CloudSyncMetadataResolver.combineBanners(streamBanners.values)
+    }
+
+    private suspend fun persistAnalysisFromCoordinator(sanitizedResult: AnalysisResult) {
+        lastAnalysisSaveError = null
+        lastAnalysisSaveConfirmed = false
+        val uid = activeUid
+        val gen = sessionGeneration.get()
+        if (uid.isNullOrBlank() ||
+            !isSameSession(uid, gen) ||
+            isAccountDeletingOrTombstoned() ||
+            !_cloudPreferencesLoaded.value ||
+            !_preferences.value.saveAnalysisHistory
+        ) {
+            return
+        }
+        if (!ConnectivityHelper.isOnline(appContext)) {
+            val offlineMsg = "You are offline. Analysis ran locally and was not saved to cloud."
+            lastAnalysisSaveError = offlineMsg
+            _cloudOperationState.value = CloudOperationState.NetworkUnavailable(offlineMsg)
+            return
+        }
+        val saveOutcome = runCatching {
+            withTimeout(10_000L) {
+                cloudRepo.saveAnalysis(uid, sanitizedResult)
+            }
+        }.getOrElse { err ->
+            if (err is CancellationException && err !is kotlinx.coroutines.TimeoutCancellationException) {
+                throw err
+            }
+            Result.failure(err)
+        }
+        if (!isSameSession(uid, gen)) return
+        saveOutcome
+            .onSuccess {
+                lastAnalysisSaveConfirmed = true
+                lastAnalysisSaveError = null
+            }
+            .onFailure { err ->
+                val opState = cloudRepo.toOperationFailureState(err, "Could not save analysis record to cloud.")
+                val msg = when (opState) {
+                    is CloudOperationState.PermissionDenied -> opState.reason
+                    is CloudOperationState.SessionExpired -> opState.reason
+                    is CloudOperationState.NetworkUnavailable -> opState.reason
+                    is CloudOperationState.Failed -> opState.reason
+                    else -> "Could not save analysis record to cloud."
+                }
+                lastAnalysisSaveError = msg
+                _cloudOperationState.value = opState
+            }
+    }
 
     private suspend fun handleAuthUserChanged(user: AuthUserSummary?) {
         val currentState = _sessionState.value
@@ -275,7 +388,8 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
         if (activeUid == user.uid &&
             (currentState is AuthSessionState.AuthenticatedOnboardingComplete ||
                 currentState is AuthSessionState.AuthenticatedOnboardingIncomplete ||
-                currentState is AuthSessionState.AuthenticatedProfileLoading)
+                currentState is AuthSessionState.AuthenticatedProfileLoading ||
+                currentState is AuthSessionState.AccountDeletionTombstoned)
         ) {
             when (currentState) {
                 is AuthSessionState.AuthenticatedOnboardingComplete -> {
@@ -285,6 +399,9 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
                     _sessionState.value = currentState.copy(user = user)
                 }
                 is AuthSessionState.AuthenticatedProfileLoading -> {
+                    _sessionState.value = currentState.copy(user = user)
+                }
+                is AuthSessionState.AccountDeletionTombstoned -> {
                     _sessionState.value = currentState.copy(user = user)
                 }
                 else -> {}
@@ -320,15 +437,27 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
 
         if (!isSameSession(user.uid, gen)) return
 
+        val tombCheck = cloudRepo.isAccountTombstoned(user.uid)
+        if (!isSameSession(user.uid, gen)) return
+        if (tombCheck.getOrNull() == true) {
+            _cloudProfile.value = null
+            _sessionState.value = AuthSessionState.AccountDeletionTombstoned(
+                user = user,
+                reason = "This account was permanently deleted. Finalize sign-in removal or sign out.",
+                sessionGeneration = gen
+            )
+            return
+        }
+
         when (val profileRes = cloudRepo.fetchUserProfileDetailed(user.uid)) {
             is ProfileFetchResult.Found -> {
                 if (!isSameSession(user.uid, gen)) return
                 val fetchedProfile = profileRes.profile
                 if (fetchedProfile.accountStatus.equals("DELETING", ignoreCase = true)) {
                     _cloudProfile.value = null
-                    _sessionState.value = AuthSessionState.ProfileLoadFailed(
+                    _sessionState.value = AuthSessionState.AccountDeletionTombstoned(
                         user = user,
-                        reason = "This account is locked or awaiting deletion.",
+                        reason = "This account is locked or awaiting deletion completion.",
                         sessionGeneration = gen
                     )
                     return
@@ -375,6 +504,33 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun retryAuthDeletionOnTombstoned() {
+        val state = _sessionState.value as? AuthSessionState.AccountDeletionTombstoned ?: return
+        viewModelScope.launch {
+            val res = authRepository.deleteCurrentAuthUser()
+            if (res.isSuccess) {
+                withContext(NonCancellable) {
+                    teardownAccountScope()
+                    FirebaseProvider.terminateAndClearFirestoreCache(appContext)
+                    authRepository.signOutCompletely()
+                    _sessionState.value = AuthSessionState.Unauthenticated("Deleted account authentication finalized.")
+                }
+            } else {
+                val err = res.exceptionOrNull()
+                _authError.value = if (err is FirebaseAuthRecentLoginRequiredException ||
+                    err?.message?.contains("REQUIRES_RECENT_LOGIN", ignoreCase = true) == true
+                ) {
+                    "For security, sign out and sign in again to finish deleting authentication credentials."
+                } else {
+                    FirebaseProvider.toUserSafeErrorMessage(
+                        err ?: Exception("Unable to delete authentication account."),
+                        "Unable to complete authentication deletion right now."
+                    )
+                }
+            }
+        }
+    }
+
     private fun attachAccountScopedListeners(user: AuthUserSummary, gen: Long) {
         val uid = user.uid
         fun isCurrentSession(): Boolean = isSameSession(uid, gen)
@@ -382,15 +538,28 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
         sessionJobs += viewModelScope.launch {
             cloudRepo.observeUserProfile(uid).collect { state ->
                 if (!isCurrentSession()) return@collect
-                if (state is CloudStreamState.Ready && state.data != null) {
-                    val profile = state.data
-                    _cloudProfile.value = profile
-                    _syncBanner.value = state.syncBanner
-                    if (profile.onboardingCompleted) {
-                        _sessionState.value = AuthSessionState.AuthenticatedOnboardingComplete(user, profile, gen)
+                when (state) {
+                    is CloudStreamState.Ready -> {
+                        publishStreamBanner("profile", state.syncBanner)
+                        val profile = state.data
+                        if (profile != null) {
+                            if (profile.accountStatus.equals("DELETING", ignoreCase = true)) {
+                                _cloudProfile.value = null
+                                _sessionState.value = AuthSessionState.AccountDeletionTombstoned(
+                                    user = user,
+                                    reason = "This account is locked or awaiting deletion completion.",
+                                    sessionGeneration = gen
+                                )
+                            } else {
+                                _cloudProfile.value = profile
+                                if (profile.onboardingCompleted) {
+                                    _sessionState.value = AuthSessionState.AuthenticatedOnboardingComplete(user, profile, gen)
+                                }
+                            }
+                        }
                     }
-                } else if (state is CloudStreamState.Error && state.isPermissionDenied) {
-                    _syncBanner.value = CloudSyncStatusBanner.PERMISSION_DENIED
+                    is CloudStreamState.Error -> publishStreamBanner("profile", state.syncBanner)
+                    CloudStreamState.Loading -> publishStreamBanner("profile", CloudSyncStatusBanner.SYNCING)
                 }
             }
         }
@@ -398,46 +567,40 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
         sessionJobs += viewModelScope.launch {
             cloudRepo.observePreferences(uid).collect { state ->
                 if (!isCurrentSession()) return@collect
-                if (state is CloudStreamState.Ready) {
-                    _cloudPreferencesLoaded.value = true
-                    val cloudPrefs = state.data
-                    if (cloudPrefs != null) {
-                        val domainPrefs = cloudPrefs.toUserPreferences(onboardingCompleted = true)
-                        _preferences.value = domainPrefs
-                        devicePrefsRepo.setThemeMode(domainPrefs.themeMode)
-                        devicePrefsRepo.setLanguage(domainPrefs.language)
-                        cloudRepo.pruneExpiredAnalyses(uid, domainPrefs.dataRetentionDays)
+                when (state) {
+                    is CloudStreamState.Ready -> {
+                        publishStreamBanner("preferences", state.syncBanner)
+                        _cloudPreferencesLoaded.value = true
+                        val cloudPrefs = state.data
+                        if (cloudPrefs != null) {
+                            val domainPrefs = cloudPrefs.toUserPreferences(onboardingCompleted = true)
+                            _preferences.value = domainPrefs
+                            devicePrefsRepo.setThemeMode(domainPrefs.themeMode)
+                            devicePrefsRepo.setLanguage(domainPrefs.language)
+                            if (!hasRunSessionRetentionPrune) {
+                                hasRunSessionRetentionPrune = true
+                                cloudRepo.pruneExpiredAnalyses(uid, domainPrefs.dataRetentionDays)
+                            }
+                        }
                     }
+                    is CloudStreamState.Error -> publishStreamBanner("preferences", state.syncBanner)
+                    CloudStreamState.Loading -> publishStreamBanner("preferences", CloudSyncStatusBanner.SYNCING)
                 }
             }
         }
 
-        sessionJobs += viewModelScope.launch {
-            cloudRepo.observeAnalyses(uid, 100L).collect { state ->
-                if (!isCurrentSession()) return@collect
-                when (state) {
-                    is CloudStreamState.Ready -> {
-                        _allActivity.value = state.data
-                        _recentActivity.value = state.data.take(5)
-                        _syncBanner.value = state.syncBanner
-                    }
-                    is CloudStreamState.Error -> {
-                        _syncBanner.value = if (state.isPermissionDenied) {
-                            CloudSyncStatusBanner.PERMISSION_DENIED
-                        } else {
-                            CloudSyncStatusBanner.OFFLINE_MEMORY_ONLY
-                        }
-                    }
-                    CloudStreamState.Loading -> _syncBanner.value = CloudSyncStatusBanner.SYNCING
-                }
-            }
-        }
+        startAnalysesObserver(user, gen, savedOnly = _savedOnlyFilter.value)
 
         sessionJobs += viewModelScope.launch {
             cloudRepo.observeTrustedContacts(uid).collect { state ->
                 if (!isCurrentSession()) return@collect
-                if (state is CloudStreamState.Ready) {
-                    _trustedContacts.value = state.data
+                when (state) {
+                    is CloudStreamState.Ready -> {
+                        publishStreamBanner("contacts", state.syncBanner)
+                        _trustedContacts.value = state.data
+                    }
+                    is CloudStreamState.Error -> publishStreamBanner("contacts", state.syncBanner)
+                    CloudStreamState.Loading -> publishStreamBanner("contacts", CloudSyncStatusBanner.SYNCING)
                 }
             }
         }
@@ -445,8 +608,13 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
         sessionJobs += viewModelScope.launch {
             cloudRepo.observeChecklistStates(uid).collect { state ->
                 if (!isCurrentSession()) return@collect
-                if (state is CloudStreamState.Ready) {
-                    _checklistStates.value = state.data
+                when (state) {
+                    is CloudStreamState.Ready -> {
+                        publishStreamBanner("checklists", state.syncBanner)
+                        _checklistStates.value = state.data
+                    }
+                    is CloudStreamState.Error -> publishStreamBanner("checklists", state.syncBanner)
+                    CloudStreamState.Loading -> publishStreamBanner("checklists", CloudSyncStatusBanner.SYNCING)
                 }
             }
         }
@@ -454,8 +622,13 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
         sessionJobs += viewModelScope.launch {
             cloudRepo.observeConsents(uid).collect { state ->
                 if (!isCurrentSession()) return@collect
-                if (state is CloudStreamState.Ready) {
-                    _consentRecords.value = state.data
+                when (state) {
+                    is CloudStreamState.Ready -> {
+                        publishStreamBanner("consents", state.syncBanner)
+                        _consentRecords.value = state.data
+                    }
+                    is CloudStreamState.Error -> publishStreamBanner("consents", state.syncBanner)
+                    CloudStreamState.Loading -> publishStreamBanner("consents", CloudSyncStatusBanner.SYNCING)
                 }
             }
         }
@@ -463,8 +636,13 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
         sessionJobs += viewModelScope.launch {
             cloudRepo.observeReports(uid).collect { state ->
                 if (!isCurrentSession()) return@collect
-                if (state is CloudStreamState.Ready) {
-                    _cloudReports.value = state.data
+                when (state) {
+                    is CloudStreamState.Ready -> {
+                        publishStreamBanner("reports", state.syncBanner)
+                        _cloudReports.value = state.data
+                    }
+                    is CloudStreamState.Error -> publishStreamBanner("reports", state.syncBanner)
+                    CloudStreamState.Loading -> publishStreamBanner("reports", CloudSyncStatusBanner.SYNCING)
                 }
             }
         }
@@ -472,11 +650,108 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
         sessionJobs += viewModelScope.launch {
             cloudRepo.observeNotifications(uid).collect { state ->
                 if (!isCurrentSession()) return@collect
-                if (state is CloudStreamState.Ready) {
-                    _cloudNotifications.value = state.data
+                when (state) {
+                    is CloudStreamState.Ready -> {
+                        publishStreamBanner("notifications", state.syncBanner)
+                        _cloudNotifications.value = state.data
+                    }
+                    is CloudStreamState.Error -> publishStreamBanner("notifications", state.syncBanner)
+                    CloudStreamState.Loading -> publishStreamBanner("notifications", CloudSyncStatusBanner.SYNCING)
                 }
             }
         }
+    }
+
+    private fun startAnalysesObserver(user: AuthUserSummary, gen: Long, savedOnly: Boolean) {
+        analysesListenerJob?.cancel()
+        val uid = user.uid
+        paginatedOlderAnalyses = emptyList()
+        latestHeadAnalyses = emptyList()
+        lastAnalysesCursor = null
+        _hasMoreAnalyses.value = false
+        _analysesLoadError.value = null
+        analysesListenerJob = viewModelScope.launch {
+            cloudRepo.observeAnalyses(uid, limit = ANALYSES_PAGE_SIZE, savedOnly = savedOnly).collect { state ->
+                if (!isSameSession(uid, gen)) return@collect
+                when (state) {
+                    is CloudStreamState.Ready -> {
+                        publishStreamBanner("analyses", state.syncBanner)
+                        latestHeadAnalyses = state.data
+                        if (paginatedOlderAnalyses.isEmpty()) {
+                            lastAnalysesCursor = state.lastSnapshot
+                            _hasMoreAnalyses.value = state.data.size >= ANALYSES_PAGE_SIZE.toInt() && state.lastSnapshot != null
+                        }
+                        val merged = mergeAnalysisPages(latestHeadAnalyses, paginatedOlderAnalyses)
+                        _allActivity.value = merged
+                        _recentActivity.value = if (savedOnly) _recentActivity.value else state.data.take(5)
+                    }
+                    is CloudStreamState.Error -> {
+                        publishStreamBanner("analyses", state.syncBanner)
+                        _analysesLoadError.value = state.message
+                    }
+                    CloudStreamState.Loading -> publishStreamBanner("analyses", CloudSyncStatusBanner.SYNCING)
+                }
+            }
+        }
+    }
+
+    private fun mergeAnalysisPages(
+        head: List<AnalysisResult>,
+        older: List<AnalysisResult>
+    ): List<AnalysisResult> {
+        if (older.isEmpty()) return head
+        val seenIds = LinkedHashSet<String>(head.size + older.size)
+        val combined = ArrayList<AnalysisResult>(head.size + older.size)
+        head.forEach { item ->
+            if (seenIds.add(item.analysisId)) combined.add(item)
+        }
+        older.forEach { item ->
+            if (seenIds.add(item.analysisId)) combined.add(item)
+        }
+        return combined
+    }
+
+    fun setSavedOnlyFilter(savedOnly: Boolean) {
+        if (_savedOnlyFilter.value == savedOnly) return
+        _savedOnlyFilter.value = savedOnly
+        val state = _sessionState.value as? AuthSessionState.AuthenticatedOnboardingComplete ?: return
+        startAnalysesObserver(state.user, state.sessionGeneration, savedOnly = savedOnly)
+    }
+
+    fun loadMoreAnalyses() {
+        val cursor = lastAnalysesCursor ?: return
+        if (_isLoadingMoreAnalyses.value) return
+        val uid = activeUid ?: return
+        val gen = sessionGeneration.get()
+        if (!isSameSession(uid, gen)) return
+        val savedOnly = _savedOnlyFilter.value
+        viewModelScope.launch {
+            _isLoadingMoreAnalyses.value = true
+            _analysesLoadError.value = null
+            cloudRepo.fetchMoreAnalyses(uid, cursor, savedOnly = savedOnly, limit = ANALYSES_PAGE_SIZE)
+                .onSuccess { (olderPage, nextCursor) ->
+                    if (!isSameSession(uid, gen)) return@onSuccess
+                    paginatedOlderAnalyses = paginatedOlderAnalyses + olderPage
+                    lastAnalysesCursor = nextCursor
+                    _hasMoreAnalyses.value = olderPage.size >= ANALYSES_PAGE_SIZE.toInt() && nextCursor != null
+                    _allActivity.value = mergeAnalysisPages(latestHeadAnalyses, paginatedOlderAnalyses)
+                }
+                .onFailure { err ->
+                    if (!isSameSession(uid, gen)) return@onFailure
+                    _analysesLoadError.value = FirebaseProvider.toUserSafeErrorMessage(
+                        err,
+                        "Could not load older activity records."
+                    )
+                }
+            if (isSameSession(uid, gen)) {
+                _isLoadingMoreAnalyses.value = false
+            }
+        }
+    }
+
+    fun retryLoadMoreAnalyses() {
+        _analysesLoadError.value = null
+        loadMoreAnalyses()
     }
 
     private fun launchAvatarLoad(uid: String, storagePath: String?, gen: Long) {
@@ -501,8 +776,21 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
         sessionGeneration.incrementAndGet()
         activeUid = null
         activeAnalysisJob?.cancel()
+        analysesListenerJob?.cancel()
+        analysesListenerJob = null
         sessionJobs.forEach { it.cancel() }
         sessionJobs.clear()
+        streamBanners.clear()
+        _syncBanner.value = CloudSyncStatusBanner.SYNCED
+        hasRunSessionRetentionPrune = false
+        lastAnalysesCursor = null
+        paginatedOlderAnalyses = emptyList()
+        latestHeadAnalyses = emptyList()
+        _hasMoreAnalyses.value = false
+        _isLoadingMoreAnalyses.value = false
+        _analysesLoadError.value = null
+        _savedOnlyFilter.value = false
+        _cloudOperationState.value = CloudOperationState.Idle
         _preferences.value = defaultUnloadedPreferences()
         _cloudPreferencesLoaded.value = false
         _allActivity.value = emptyList()
@@ -524,6 +812,7 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
         clearOcrState()
         clearQrOcrState()
         photoManager.clearInMemoryCache()
+        LrNotificationHelper.clearAccountNotifications(appContext)
         purgeTemporaryAppDirs()
     }
 
@@ -531,6 +820,10 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
         listOf("apk_inspect", "ocr_tmp", "share_tmp", "ocr_cache").forEach { dir ->
             runCatching { File(appContext.cacheDir, dir).deleteRecursively() }
         }
+    }
+
+    companion object {
+        private const val ANALYSES_PAGE_SIZE = 50L
     }
 
     // ---- Authentication Actions ----
@@ -720,6 +1013,17 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
             _isSavingOnboarding.value = true
             _authError.value = null
             try {
+                if (cloudRepo.isAccountTombstoned(uid).getOrNull() == true) {
+                    if (isSameSession(uid, gen)) {
+                        _sessionState.value = AuthSessionState.AccountDeletionTombstoned(
+                            user = state.user,
+                            reason = "This account was permanently deleted and cannot be recreated.",
+                            sessionGeneration = gen
+                        )
+                    }
+                    return@launch
+                }
+
                 val profile = CloudUserProfile(
                     uid = uid,
                     firstName = draft.firstName.trim(),
@@ -748,7 +1052,7 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
                     localOnlyProcessing = false,
                     aiAssistedAnalysis = draft.aiConsentGranted,
                     externalAiConsentGranted = draft.aiConsentGranted,
-                    saveAnalysisHistory = true,
+                    saveAnalysisHistory = draft.saveAnalysisHistory,
                     redactSensitiveInfo = true,
                     dataRetentionDays = 30
                 )
@@ -762,6 +1066,10 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
                     welcomeTitle = "LR Account Configured",
                     welcomeBody = "Cloud profile and UID-isolated security sync are active."
                 ).getOrThrow()
+
+                if (draft.saveAnalysisHistory) {
+                    cloudRepo.recordConsent(uid, "CLOUD_ANALYSIS_HISTORY", true, "2.0")
+                }
 
                 devicePrefsRepo.setLanguage(draft.preferredLanguage)
 
@@ -803,8 +1111,8 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
         discoverySource: String,
         preferredLanguage: AppLanguage
     ) {
-        val uid = activeUid ?: return
-        val gen = sessionGeneration.get()
+        val originGen = sessionGeneration.get()
+        val uid = verifyWriteOwnership(activeUid, originGen) ?: return
         if (age !in AuthValidators.MIN_ADULT_AGE_YEARS..AuthValidators.MAX_ADULT_AGE_YEARS) {
             _profileSaveNotice.value = "Age must be between 18 and 120 years."
             return
@@ -812,43 +1120,62 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             _profileSaveNotice.value = null
             val existing = _cloudProfile.value ?: return@launch
-            val updated = existing.copy(
-                firstName = firstName.trim(),
-                lastName = lastName.trim(),
+            val updateFields = CloudUserProfile.toProfileDetailsUpdateMap(
+                firstName = firstName,
+                lastName = lastName,
                 age = age,
-                ageEligible = age >= AuthValidators.MIN_ADULT_AGE_YEARS,
-                country = country.trim().ifBlank { "India" },
-                stateOrRegion = stateOrRegion.trim(),
-                cityOrTown = cityOrTown.trim().takeIf { it.isNotBlank() },
-                profession = profession.trim(),
-                discoverySource = discoverySource.trim().takeIf { it.isNotBlank() },
-                preferredLanguage = preferredLanguage.code
+                country = country,
+                stateOrRegion = stateOrRegion,
+                cityOrTown = cityOrTown,
+                profession = profession,
+                discoverySource = discoverySource,
+                preferredLanguage = preferredLanguage
             )
-            cloudRepo.saveUserProfile(uid, updated)
+            cloudRepo.updateProfileFields(uid, updateFields)
                 .onSuccess {
-                    if (!isSameSession(uid, gen)) return@onSuccess
+                    if (!isSameSession(uid, originGen)) return@onSuccess
+                    val updated = existing.copy(
+                        firstName = firstName.trim(),
+                        lastName = lastName.trim(),
+                        age = age,
+                        ageEligible = age >= AuthValidators.MIN_ADULT_AGE_YEARS,
+                        country = country.trim().ifBlank { "India" },
+                        stateOrRegion = stateOrRegion.trim(),
+                        cityOrTown = cityOrTown.trim().takeIf { it.isNotBlank() },
+                        profession = profession.trim(),
+                        discoverySource = discoverySource.trim().takeIf { it.isNotBlank() },
+                        preferredLanguage = preferredLanguage.code
+                    )
                     _cloudProfile.value = updated
                     setLanguage(preferredLanguage)
                     _profileSaveNotice.value = "Profile saved to cloud."
                 }
                 .onFailure { err ->
-                    if (!isSameSession(uid, gen)) return@onFailure
+                    if (!isSameSession(uid, originGen)) return@onFailure
+                    val opState = cloudRepo.toOperationFailureState(err, "Failed to update profile.")
+                    _cloudOperationState.value = opState
                     _profileSaveNotice.value = FirebaseProvider.toUserSafeErrorMessage(err, "Failed to update profile.")
                 }
         }
     }
 
     fun removeProfileAvatar() {
-        val uid = activeUid ?: return
-        val gen = sessionGeneration.get()
+        val originGen = sessionGeneration.get()
+        val uid = verifyWriteOwnership(activeUid, originGen) ?: return
         viewModelScope.launch {
             photoManager.clearInMemoryCache()
             val updated = _cloudProfile.value?.copy(photoStoragePath = null, photoDownloadUrl = null)
-            if (updated != null && isSameSession(uid, gen)) {
-                cloudRepo.saveUserProfile(uid, updated)
-                _cloudProfile.value = updated
-            }
-            _profileSaveNotice.value = "Using initials avatar."
+            cloudRepo.updateProfileFields(uid, CloudUserProfile.toClearAvatarUpdateMap())
+                .onSuccess {
+                    if (!isSameSession(uid, originGen)) return@onSuccess
+                    if (updated != null) _cloudProfile.value = updated
+                    _profileSaveNotice.value = "Using initials avatar."
+                }
+                .onFailure { err ->
+                    if (!isSameSession(uid, originGen)) return@onFailure
+                    _cloudOperationState.value = cloudRepo.toOperationFailureState(err, "Failed to update avatar.")
+                    _profileSaveNotice.value = FirebaseProvider.toUserSafeErrorMessage(err, "Failed to update avatar.")
+                }
         }
     }
 
@@ -859,11 +1186,11 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
     // ---- Legacy Local Room Migration ----
 
     fun migrateLegacyDataWithConsent() {
-        val uid = activeUid ?: return
-        val gen = sessionGeneration.get()
+        val originGen = sessionGeneration.get()
+        val uid = verifyWriteOwnership(activeUid, originGen) ?: return
         viewModelScope.launch {
             val result = legacyMigrationManager.migrateWithConsent(uid)
-            if (!isSameSession(uid, gen)) return@launch
+            if (!isSameSession(uid, originGen)) return@launch
             _legacyMigrationResult.value = result
             if (result is LegacyMigrationExecutionResult.NothingToMigrate ||
                 result is LegacyMigrationExecutionResult.DeletedWithoutUpload
@@ -898,9 +1225,15 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             withContext(NonCancellable) {
                 teardownAccountScope()
-                FirebaseProvider.terminateAndClearFirestoreCache(appContext)
+                val cacheClearResult = FirebaseProvider.terminateAndClearFirestoreCache(appContext)
                 authRepository.signOutCompletely()
-                _sessionState.value = AuthSessionState.Unauthenticated("Signed out securely. Local caches cleared.")
+                _sessionState.value = AuthSessionState.Unauthenticated(
+                    if (cacheClearResult.isSuccess) {
+                        "Signed out securely. Local caches cleared."
+                    } else {
+                        "Signed out. Restart the app if any in-memory cache warning persists."
+                    }
+                )
             }
         }
     }
@@ -1005,6 +1338,8 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
         activeAnalysisJob?.cancel()
         activeAnalysisJob = viewModelScope.launch {
             _analysisState.value = AnalysisUiState.Loading
+            lastAnalysisSaveError = null
+            lastAnalysisSaveConfirmed = false
             try {
                 val currentPrefs = _preferences.value
                 val request = AnalysisInputRequest(
@@ -1022,11 +1357,20 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
                 )
                 val outcome = coordinator.runAnalysis(request, currentPrefs)
                 if (!isSameSession(originUid, originGen)) return@launch
-                _selectedResult.value = outcome.result
+                val saveErr = lastAnalysisSaveError
+                val saveConfirmed = lastAnalysisSaveConfirmed
+                val adjustedResult = when {
+                    saveErr != null -> outcome.result.copy(syncStatus = SyncStatus.RETRY_REQUIRED)
+                    saveConfirmed -> outcome.result.copy(syncStatus = SyncStatus.SYNCED)
+                    else -> outcome.result.copy(syncStatus = SyncStatus.LOCAL_ONLY)
+                }
+                _selectedResult.value = adjustedResult
                 _analysisState.value = AnalysisUiState.Success(
-                    result = outcome.result,
+                    result = adjustedResult,
                     aiErrorBanner = outcome.aiErrorBanner,
-                    redactedTypes = outcome.redactedFieldsNotice
+                    redactedTypes = outcome.redactedFieldsNotice,
+                    cloudSaveError = saveErr,
+                    cloudSavedConfirmed = saveConfirmed
                 )
                 if (currentPrefs.notificationsEnabled && currentPrefs.analysisNotificationsEnabled) {
                     LrNotificationHelper.postNotification(
@@ -1034,10 +1378,10 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
                         channelId = LrNotificationHelper.CHANNEL_ANALYSIS,
                         notificationId = 2001,
                         title = "LR Analysis Complete",
-                        body = "${outcome.result.sanitizedTitle}: ${outcome.result.assessment.name.replace('_', ' ')}"
+                        body = "${adjustedResult.sanitizedTitle}: ${adjustedResult.assessment.name.replace('_', ' ')}"
                     )
                 }
-                onComplete(outcome.result)
+                onComplete(adjustedResult)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1078,16 +1422,36 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleSaveResult(result: AnalysisResult) {
-        val uid = activeUid ?: return
-        val gen = sessionGeneration.get()
+        val originGen = sessionGeneration.get()
+        val uid = verifyWriteOwnership(activeUid, originGen) ?: return
         viewModelScope.launch {
             val newSaved = !result.isSaved
             val updated = result.copy(isSaved = newSaved, updatedAt = System.currentTimeMillis())
-            if (isSameSession(uid, gen)) {
-                _selectedResult.value = updated
+            _selectedResult.value = updated
+            val existsRes = cloudRepo.getAnalysisById(uid, result.analysisId)
+            val saveRes = if (existsRes.getOrNull() != null) {
+                cloudRepo.toggleAnalysisSaved(uid, result.analysisId, newSaved)
+            } else {
+                cloudRepo.saveAnalysis(uid, updated)
             }
-            cloudRepo.saveAnalysis(uid, updated)
-            cloudRepo.toggleAnalysisSaved(uid, result.analysisId, newSaved)
+            if (!isSameSession(uid, originGen)) return@launch
+            saveRes
+                .onSuccess {
+                    val syncedResult = updated.copy(syncStatus = SyncStatus.SYNCED)
+                    _selectedResult.value = syncedResult
+                    val currentUi = _analysisState.value
+                    if (currentUi is AnalysisUiState.Success && currentUi.result.analysisId == syncedResult.analysisId) {
+                        _analysisState.value = currentUi.copy(
+                            result = syncedResult,
+                            cloudSaveError = null,
+                            cloudSavedConfirmed = true
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _selectedResult.value = result.copy(syncStatus = SyncStatus.RETRY_REQUIRED)
+                    _cloudOperationState.value = cloudRepo.toOperationFailureState(err, "Failed to update saved state.")
+                }
         }
     }
 
@@ -1165,38 +1529,75 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun deleteActivity(id: String) {
-        val uid = activeUid ?: return
-        val gen = sessionGeneration.get()
+        val originGen = sessionGeneration.get()
+        val uid = verifyWriteOwnership(activeUid, originGen) ?: return
         viewModelScope.launch {
-            if (isSameSession(uid, gen)) cloudRepo.deleteAnalysis(uid, id)
+            cloudRepo.deleteAnalysis(uid, id)
+                .onSuccess {
+                    if (!isSameSession(uid, originGen)) return@onSuccess
+                    paginatedOlderAnalyses = paginatedOlderAnalyses.filterNot { it.analysisId == id }
+                    latestHeadAnalyses = latestHeadAnalyses.filterNot { it.analysisId == id }
+                    _allActivity.value = mergeAnalysisPages(latestHeadAnalyses, paginatedOlderAnalyses)
+                    _recentActivity.value = latestHeadAnalyses.take(5)
+                }
+                .onFailure { err ->
+                    if (!isSameSession(uid, originGen)) return@onFailure
+                    _cloudOperationState.value = cloudRepo.toOperationFailureState(err, "Failed to delete analysis record.")
+                }
         }
     }
 
     fun deleteActivities(ids: List<String>) {
-        val uid = activeUid ?: return
-        val gen = sessionGeneration.get()
+        val originGen = sessionGeneration.get()
+        val uid = verifyWriteOwnership(activeUid, originGen) ?: return
         viewModelScope.launch {
-            if (isSameSession(uid, gen)) cloudRepo.deleteAnalyses(uid, ids)
+            cloudRepo.deleteAnalyses(uid, ids)
+                .onSuccess {
+                    if (!isSameSession(uid, originGen)) return@onSuccess
+                    val removed = ids.toSet()
+                    paginatedOlderAnalyses = paginatedOlderAnalyses.filterNot { it.analysisId in removed }
+                    latestHeadAnalyses = latestHeadAnalyses.filterNot { it.analysisId in removed }
+                    _allActivity.value = mergeAnalysisPages(latestHeadAnalyses, paginatedOlderAnalyses)
+                    _recentActivity.value = latestHeadAnalyses.take(5)
+                }
+                .onFailure { err ->
+                    if (!isSameSession(uid, originGen)) return@onFailure
+                    _cloudOperationState.value = cloudRepo.toOperationFailureState(err, "Failed to delete selected records.")
+                }
         }
     }
 
     fun clearHistory() {
-        val uid = activeUid ?: return
-        val gen = sessionGeneration.get()
+        val originGen = sessionGeneration.get()
+        val uid = verifyWriteOwnership(activeUid, originGen) ?: return
         viewModelScope.launch {
-            if (isSameSession(uid, gen)) cloudRepo.clearAllAnalyses(uid)
+            cloudRepo.clearAllAnalyses(uid)
+                .onSuccess {
+                    if (!isSameSession(uid, originGen)) return@onSuccess
+                    paginatedOlderAnalyses = emptyList()
+                    latestHeadAnalyses = emptyList()
+                    lastAnalysesCursor = null
+                    _hasMoreAnalyses.value = false
+                    _allActivity.value = emptyList()
+                    _recentActivity.value = emptyList()
+                }
+                .onFailure { err ->
+                    if (!isSameSession(uid, originGen)) return@onFailure
+                    _cloudOperationState.value = cloudRepo.toOperationFailureState(err, "Failed to clear cloud analysis history.")
+                }
         }
     }
 
     fun saveTrustedContact(contact: TrustedContact) {
-        val uid = activeUid ?: return
-        val gen = sessionGeneration.get()
+        val originGen = sessionGeneration.get()
+        val uid = verifyWriteOwnership(activeUid, originGen) ?: return
         viewModelScope.launch {
             cloudRepo.upsertTrustedContact(uid, contact)
-                .onSuccess { if (isSameSession(uid, gen)) _contactSaveError.value = null }
+                .onSuccess { if (isSameSession(uid, originGen)) _contactSaveError.value = null }
                 .onFailure { err ->
-                    if (isSameSession(uid, gen)) {
+                    if (isSameSession(uid, originGen)) {
                         _contactSaveError.value = FirebaseProvider.toUserSafeErrorMessage(err, "Failed to save contact.")
+                        _cloudOperationState.value = cloudRepo.toOperationFailureState(err, "Failed to save contact.")
                     }
                 }
         }
@@ -1207,118 +1608,261 @@ class LrMainViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun deleteTrustedContact(contact: TrustedContact) {
-        val uid = activeUid ?: return
+        val originGen = sessionGeneration.get()
+        val uid = verifyWriteOwnership(activeUid, originGen) ?: return
         val docId = contact.cloudDocId ?: return
-        val gen = sessionGeneration.get()
         viewModelScope.launch {
-            if (isSameSession(uid, gen)) cloudRepo.deleteTrustedContact(uid, docId)
+            cloudRepo.deleteTrustedContact(uid, docId)
+                .onFailure { err ->
+                    if (isSameSession(uid, originGen)) {
+                        _cloudOperationState.value = cloudRepo.toOperationFailureState(err, "Failed to remove trusted contact.")
+                    }
+                }
         }
     }
 
     fun toggleChecklistItem(checklistId: String, itemId: String, checked: Boolean) {
-        val uid = activeUid ?: return
-        val gen = sessionGeneration.get()
+        val originGen = sessionGeneration.get()
+        val uid = verifyWriteOwnership(activeUid, originGen) ?: return
         viewModelScope.launch {
-            if (isSameSession(uid, gen)) cloudRepo.setChecklistItem(uid, checklistId, itemId, checked)
+            cloudRepo.setChecklistItem(uid, checklistId, itemId, checked)
+                .onFailure { err ->
+                    if (isSameSession(uid, originGen)) {
+                        _cloudOperationState.value = cloudRepo.toOperationFailureState(err, "Failed to sync checklist update.")
+                    }
+                }
         }
     }
 
-    fun saveIncidentReportDraft(title: String, category: String, notes: String, onDone: (Boolean) -> Unit = {}) {
-        val uid = activeUid ?: return
-        val gen = sessionGeneration.get()
+    fun saveIncidentReportDraft(
+        title: String,
+        category: String,
+        notes: String,
+        existingReportId: String? = null,
+        onDone: (Result<String>) -> Unit = {}
+    ) {
+        val originGen = sessionGeneration.get()
+        val uid = verifyWriteOwnership(activeUid, originGen) ?: run {
+            onDone(Result.failure(IllegalStateException("Account session is locked or unavailable.")))
+            return
+        }
         viewModelScope.launch {
-            val res = cloudRepo.saveReportDraft(uid, title, category, notes)
-            if (isSameSession(uid, gen)) onDone(res.isSuccess)
+            val res = cloudRepo.saveReportDraft(
+                uid = uid,
+                title = title,
+                category = category,
+                rawNotes = notes,
+                existingReportId = existingReportId
+            )
+            if (isSameSession(uid, originGen)) {
+                res.onFailure { err ->
+                    _cloudOperationState.value = cloudRepo.toOperationFailureState(err, "Failed to save incident draft.")
+                }
+                onDone(res)
+            }
+        }
+    }
+
+    fun deleteIncidentReportDraft(
+        reportId: String,
+        onDone: (Result<Unit>) -> Unit = {}
+    ) {
+        val originGen = sessionGeneration.get()
+        val uid = verifyWriteOwnership(activeUid, originGen) ?: run {
+            onDone(Result.failure(IllegalStateException("Account session is locked or unavailable.")))
+            return
+        }
+        viewModelScope.launch {
+            val res = cloudRepo.deleteReportDraft(uid, reportId)
+            if (isSameSession(uid, originGen)) {
+                res.onFailure { err ->
+                    _cloudOperationState.value = cloudRepo.toOperationFailureState(err, "Failed to delete incident draft.")
+                }
+                onDone(res)
+            }
+        }
+    }
+
+    fun markNotificationRead(notificationId: String) {
+        val originGen = sessionGeneration.get()
+        val uid = verifyWriteOwnership(activeUid, originGen) ?: return
+        viewModelScope.launch {
+            cloudRepo.markNotificationRead(uid, notificationId)
+                .onFailure { err ->
+                    if (isSameSession(uid, originGen)) {
+                        _cloudOperationState.value = cloudRepo.toOperationFailureState(err, "Failed to update notification.")
+                    }
+                }
+        }
+    }
+
+    fun deleteNotification(notificationId: String) {
+        val originGen = sessionGeneration.get()
+        val uid = verifyWriteOwnership(activeUid, originGen) ?: return
+        viewModelScope.launch {
+            cloudRepo.deleteNotification(uid, notificationId)
+                .onFailure { err ->
+                    if (isSameSession(uid, originGen)) {
+                        _cloudOperationState.value = cloudRepo.toOperationFailureState(err, "Failed to delete notification.")
+                    }
+                }
         }
     }
 
     // ---- Preferences Sync ----
 
-    private fun updateCloudPreferences(transform: (UserPreferences) -> UserPreferences) {
-        val next = transform(_preferences.value)
+    private fun updatePreferenceFieldsScoped(
+        fields: Map<String, Any>,
+        transform: (UserPreferences) -> UserPreferences
+    ) {
+        val previous = _preferences.value
+        val next = transform(previous)
         _preferences.value = next
-        val uid = activeUid ?: return
-        val gen = sessionGeneration.get()
+        val originGen = sessionGeneration.get()
+        val uid = verifyWriteOwnership(activeUid, originGen) ?: return
         viewModelScope.launch {
-            if (isSameSession(uid, gen)) {
-                cloudRepo.savePreferences(uid, CloudUserPreferences.fromUserPreferences(next))
-            }
+            cloudRepo.updatePreferenceFields(uid, fields)
+                .onFailure { err ->
+                    if (isSameSession(uid, originGen)) {
+                        _preferences.value = previous
+                        _cloudOperationState.value = cloudRepo.toOperationFailureState(
+                            err,
+                            "Failed to save preference change to cloud."
+                        )
+                    }
+                }
         }
     }
 
     fun setThemeMode(mode: ThemeMode) {
         viewModelScope.launch { devicePrefsRepo.setThemeMode(mode) }
-        updateCloudPreferences { it.copy(themeMode = mode) }
+        updatePreferenceFieldsScoped(mapOf("themeMode" to mode.name)) { it.copy(themeMode = mode) }
     }
 
     fun setLanguage(language: AppLanguage) {
         viewModelScope.launch { devicePrefsRepo.setLanguage(language) }
-        updateCloudPreferences { it.copy(language = language) }
+        updatePreferenceFieldsScoped(mapOf("language" to language.code)) { it.copy(language = language) }
     }
 
     fun setLocalOnlyProcessing(enabled: Boolean) {
-        updateCloudPreferences {
+        val nextAi = if (enabled) false else _preferences.value.aiAssistedAnalysis
+        updatePreferenceFieldsScoped(
+            mapOf(
+                "localOnlyProcessing" to enabled,
+                "aiAssistedAnalysis" to nextAi
+            )
+        ) {
             it.copy(
                 localOnlyProcessing = enabled,
-                aiAssistedAnalysis = if (enabled) false else it.aiAssistedAnalysis
+                aiAssistedAnalysis = nextAi
             )
         }
     }
 
     fun grantAiConsentAndEnable(enabled: Boolean) {
-        val uid = activeUid
-        val gen = sessionGeneration.get()
-        updateCloudPreferences {
-            it.copy(
-                aiAssistedAnalysis = enabled,
-                externalAiConsentGranted = enabled,
-                localOnlyProcessing = if (enabled) false else it.localOnlyProcessing
-            )
-        }
-        if (uid != null) {
-            viewModelScope.launch {
-                if (isSameSession(uid, gen)) {
-                    cloudRepo.recordConsent(uid, "EXTERNAL_GEMINI_AI", enabled, "2.0")
+        val previous = _preferences.value
+        val nextLocalOnly = if (enabled) false else previous.localOnlyProcessing
+        val next = previous.copy(
+            aiAssistedAnalysis = enabled,
+            externalAiConsentGranted = enabled,
+            localOnlyProcessing = nextLocalOnly
+        )
+        _preferences.value = next
+        val originGen = sessionGeneration.get()
+        val uid = verifyWriteOwnership(activeUid, originGen) ?: return
+        viewModelScope.launch {
+            cloudRepo.updateConsentAndPreferenceAtomically(
+                uid = uid,
+                consentType = "EXTERNAL_GEMINI_AI",
+                granted = enabled,
+                preferenceFields = mapOf(
+                    "aiAssistedAnalysis" to enabled,
+                    "externalAiConsentGranted" to enabled,
+                    "localOnlyProcessing" to nextLocalOnly
+                )
+            ).onFailure { err ->
+                if (isSameSession(uid, originGen)) {
+                    _preferences.value = previous
+                    _cloudOperationState.value = cloudRepo.toOperationFailureState(
+                        err,
+                        "Failed to update AI consent settings."
+                    )
                 }
             }
         }
     }
 
     fun setSaveAnalysisHistory(enabled: Boolean) {
-        updateCloudPreferences { it.copy(saveAnalysisHistory = enabled) }
+        val previous = _preferences.value
+        _preferences.value = previous.copy(saveAnalysisHistory = enabled)
+        val originGen = sessionGeneration.get()
+        val uid = verifyWriteOwnership(activeUid, originGen) ?: return
+        viewModelScope.launch {
+            cloudRepo.updateConsentAndPreferenceAtomically(
+                uid = uid,
+                consentType = "CLOUD_ANALYSIS_HISTORY",
+                granted = enabled,
+                preferenceFields = mapOf("saveAnalysisHistory" to enabled)
+            ).onFailure { err ->
+                if (isSameSession(uid, originGen)) {
+                    _preferences.value = previous
+                    _cloudOperationState.value = cloudRepo.toOperationFailureState(
+                        err,
+                        "Failed to update history saving setting."
+                    )
+                }
+            }
+        }
     }
 
     fun setRedactSensitiveInfo(enabled: Boolean) {
-        updateCloudPreferences { it.copy(redactSensitiveInfo = enabled) }
+        updatePreferenceFieldsScoped(mapOf("redactSensitiveInfo" to enabled)) {
+            it.copy(redactSensitiveInfo = enabled)
+        }
     }
 
     fun setDataRetentionDays(days: Int) {
         val bounded = if (days <= 0) 365 else days.coerceIn(1, 365)
-        updateCloudPreferences { it.copy(dataRetentionDays = bounded) }
-        val uid = activeUid ?: return
-        val gen = sessionGeneration.get()
+        updatePreferenceFieldsScoped(mapOf("dataRetentionDays" to bounded)) {
+            it.copy(dataRetentionDays = bounded)
+        }
+        val originGen = sessionGeneration.get()
+        val uid = verifyWriteOwnership(activeUid, originGen) ?: return
         viewModelScope.launch {
-            if (isSameSession(uid, gen)) cloudRepo.pruneExpiredAnalyses(uid, bounded)
+            cloudRepo.pruneExpiredAnalyses(uid, bounded)
         }
     }
 
     fun setNotificationsEnabled(enabled: Boolean) {
-        updateCloudPreferences {
+        val previous = _preferences.value
+        val nextSafety = if (!enabled) false else previous.safetyRemindersEnabled
+        val nextAnalysis = if (!enabled) false else previous.analysisNotificationsEnabled
+        updatePreferenceFieldsScoped(
+            mapOf(
+                "notificationsEnabled" to enabled,
+                "safetyRemindersEnabled" to nextSafety,
+                "analysisNotificationsEnabled" to nextAnalysis
+            )
+        ) {
             it.copy(
                 notificationsEnabled = enabled,
-                safetyRemindersEnabled = if (!enabled) false else it.safetyRemindersEnabled,
-                analysisNotificationsEnabled = if (!enabled) false else it.analysisNotificationsEnabled
+                safetyRemindersEnabled = nextSafety,
+                analysisNotificationsEnabled = nextAnalysis
             )
         }
         if (!enabled) LrNotificationHelper.scheduleSafetyReminder(appContext, false)
     }
 
     fun setSafetyRemindersEnabled(enabled: Boolean) {
-        updateCloudPreferences { it.copy(safetyRemindersEnabled = enabled) }
+        updatePreferenceFieldsScoped(mapOf("safetyRemindersEnabled" to enabled)) {
+            it.copy(safetyRemindersEnabled = enabled)
+        }
         LrNotificationHelper.scheduleSafetyReminder(appContext, enabled)
     }
 
     fun setAnalysisNotificationsEnabled(enabled: Boolean) {
-        updateCloudPreferences { it.copy(analysisNotificationsEnabled = enabled) }
+        updatePreferenceFieldsScoped(mapOf("analysisNotificationsEnabled" to enabled)) {
+            it.copy(analysisNotificationsEnabled = enabled)
+        }
     }
 }

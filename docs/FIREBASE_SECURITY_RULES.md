@@ -8,20 +8,26 @@ LR enforces backend multi-tenant isolation in `/firestore.rules` (deployed live 
 
 ### Core Principles
 - **Default Deny**: `match /{document=**} { allow read, write: if false; }` locks out all undefined root collections and arbitrary subcollections.
-- **UID Ownership (`isOwnerVerified(uid)`)**: Requires `request.auth != null && request.auth.uid == uid` AND enforces `request.auth.token.email_verified == true` whenever `sign_in_provider == 'password'` (`isEmailVerifiedIfPasswordProvider()`).
+- **UID Ownership (`isOwnerVerified(uid)`)**: Requires `request.auth != null && request.auth.uid == uid` AND enforces `request.auth.token.email_verified == true` whenever `sign_in_provider == 'password'` (`isEmailVerifiedIfPasswordProvider()`), plus bounded `isValidId()` (`1..128` chars) on single-document operations.
+- **Deletion Tombstone Lock (`/deletionTombstones/{uid}`)**:
+  - Permanent, zero-PII (`status == 'DELETED'`, `schemaVersion`, `createdAt <= request.time`) tombstone created before final `/users/{uid}` deletion (`allow update, delete: if false;`, `allow list: if false;`).
+  - `/users/{uid}` `allow create` explicitly checks `!exists(/databases/$(database)/documents/deletionTombstones/$(uid))` so stale tokens or re-auth attempts under a tombstoned UID cannot resurrect deleted accounts.
 - **`DELETING`-State Write Lock (`isAccountNotDeleting(uid)`)**:
-  - Blocks creating a `/users/{uid}` profile directly with `accountStatus == 'DELETING'`.
+  - Blocks creating `/users/{uid}` directly with `accountStatus == 'DELETING'`.
   - Blocks further profile updates once `accountStatus == 'DELETING'` (`resource.data.accountStatus != 'DELETING'`), preventing state reversion (`DELETING -> ACTIVE`).
-  - Blocks all subcollection `create` and `update` operations while `users/{uid}.accountStatus == 'DELETING'`, while preserving `allow delete: if isOwnerVerified(uid)` for verified client-side recursive cleanup.
-- **Anti-Enumeration**: `match /users/{uid}` explicitly sets `allow list: if false;` to block root `/users` queries.
-- **Strict Field Allow-Lists, Size/Type Caps & Timestamp Bounds**:
-  - Uses `hasOnly` / `hasAll` to reject privilege escalation fields (`role`, `isAdmin`, `subscriptionTier`), forbidden secret fields (`password`, `rawSms`, `otp`), and `@DocumentId` `id` keys.
-  - Enforces `createdAt <= request.time` and `updatedAt <= request.time` (`isValidTimestamp`) and preserves immutable `uid` and `createdAt` on updates.
-  - Enforces `data.ageEligible == true`, optional integer `age` strictly in `18..120`, `prefId == 'main'`, and `dataRetentionDays` bounded `1..365`.
-  - Rejects orphaned subcollection writes when `/users/{uid}` does not exist (using `getAfter(...)` inside atomic `WriteBatch` onboarding writes).
+  - Blocks all subcollection `create` and `update` operations while `users/{uid}.accountStatus == 'DELETING'`, while preserving `allow delete` for verified client-side recursive cleanup.
+- **Denial-of-Wallet Ordering**: Evaluates static auth and payload validation helpers (`isOwnerVerified`, `isValidId`, `isValid[Entity]`) before relational `exists()` / `getAfter()` lookups.
+- **Anti-Enumeration**: `match /users/{uid}` and `match /deletionTombstones/{uid}` explicitly set `allow list: if false;`.
+- **Strict Field Allow-Lists, Enum & Array Type Guards, Immutability & Timestamp Bounds**:
+  - `hasOnly` / `hasAll` reject privilege escalation fields (`role`, `isAdmin`, `subscriptionTier`), forbidden secret keys (`password`, `rawSms`, `otp`), and `@DocumentId` `id` keys.
+  - `analyses` enforces exact enum allowlists (`contentType`, `assessment`, `processingMode`, `syncStatus` in `['LOCAL_ONLY', 'PENDING_SYNC', 'SYNCED', 'RETRY_REQUIRED']`), `isStringList(..., maxLen)` element type guards, and immutable `createdAt` + `analysisTimestamp` on updates.
+  - `trustedContacts` enforces immutable `createdAt` and `addedAt` on updates.
+  - `notifications` enforces content immutability on client updates (`affectedKeys().hasOnly(['read'])` with unchanged `title`, `body`, `category`, `schemaVersion`, and `createdAt`).
+  - `reports` enforces `status in ['DRAFT', 'SUBMITTED']`, `sanitizedSummary <= 1200`, optional `referenceNumber <= 64`, and immutable `createdAt` on updates.
+  - Enforces `createdAt <= request.time` and `updatedAt <= request.time` (`isValidTimestamp`), `ageEligible == true`, `age` strictly `18..120`, `prefId == 'main'`, `dataRetentionDays` bounded `1..365`, and rejects orphaned subcollection writes.
 
 ### Emulator Verification (`/firestore.test.js`)
-Executed via `FIRESTORE_EMULATOR_HOST="127.0.0.1:8085" node --test firestore.test.js` (**22/22 passed**, including orphaned subcollection denial and atomic onboarding `WriteBatch` tests).
+Executed via `FIRESTORE_EMULATOR_HOST="127.0.0.1:8085" node --test firestore.test.js` (**28/28 passed**, including tombstone recreate lock, partial updates, notification content immutability, saved-only paginated query, enum/list type guards, orphaned subcollection denial, and atomic `WriteBatch` operations).
 
 ---
 
@@ -41,4 +47,4 @@ match /users/{uid}/profile/{fileName} {
 ```
 
 - Locked to owning UID, strict image filenames/MIME types, and `2 MB` size limit.
-- **Spark Deferral Note**: Profile photo uploads are gated off (`profile_photo_upload_enabled = false`) until Cloud Storage bucket creation is approved outside zero-cost Spark development.
+- **Spark Deferral Note**: Profile photo uploads remain gated off (`profile_photo_upload_enabled = false`) under LR's zero-cost Spark policy.

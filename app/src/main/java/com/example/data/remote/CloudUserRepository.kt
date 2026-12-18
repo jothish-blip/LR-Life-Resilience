@@ -20,6 +20,7 @@ import com.example.domain.model.AnalysisResult
 import com.example.domain.model.ConsentRecord
 import com.example.domain.model.TrustedContact
 import com.google.firebase.firestore.DocumentReference
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -36,8 +37,20 @@ import java.util.UUID
 
 sealed interface CloudStreamState<out T> {
     data object Loading : CloudStreamState<Nothing>
-    data class Ready<T>(val data: T, val syncBanner: CloudSyncStatusBanner = CloudSyncStatusBanner.SYNCED) : CloudStreamState<T>
-    data class Error(val message: String, val isPermissionDenied: Boolean = false) : CloudStreamState<Nothing>
+    data class Ready<T>(
+        val data: T,
+        val syncBanner: CloudSyncStatusBanner = CloudSyncStatusBanner.SYNCED,
+        val lastSnapshot: DocumentSnapshot? = null
+    ) : CloudStreamState<T>
+    data class Error(
+        val message: String,
+        val isPermissionDenied: Boolean = false,
+        val syncBanner: CloudSyncStatusBanner = if (isPermissionDenied) {
+            CloudSyncStatusBanner.PERMISSION_DENIED
+        } else {
+            CloudSyncStatusBanner.ERROR
+        }
+    ) : CloudStreamState<Nothing>
 }
 
 sealed interface ProfileFetchResult {
@@ -74,6 +87,42 @@ class CloudUserRepository(private val appContext: Context) {
 
     private fun notificationsCol(uid: String) =
         userDoc(uid).collection("notifications")
+
+    private fun deletionTombstoneDoc(uid: String): DocumentReference =
+        db.collection("deletionTombstones").document(uid)
+
+    fun toOperationFailureState(error: Throwable, fallback: String): com.example.data.model.CloudOperationState {
+        val fsErr = extractFirestoreException(error)
+        val safeMsg = FirebaseProvider.toUserSafeErrorMessage(error, fallback)
+        return when (fsErr?.code) {
+            FirebaseFirestoreException.Code.PERMISSION_DENIED ->
+                com.example.data.model.CloudOperationState.PermissionDenied(safeMsg)
+            FirebaseFirestoreException.Code.UNAUTHENTICATED ->
+                com.example.data.model.CloudOperationState.SessionExpired(safeMsg)
+            FirebaseFirestoreException.Code.UNAVAILABLE,
+            FirebaseFirestoreException.Code.DEADLINE_EXCEEDED ->
+                com.example.data.model.CloudOperationState.NetworkUnavailable(safeMsg)
+            else -> if (error is com.google.firebase.FirebaseNetworkException ||
+                error.cause is com.google.firebase.FirebaseNetworkException
+            ) {
+                com.example.data.model.CloudOperationState.NetworkUnavailable(safeMsg)
+            } else {
+                com.example.data.model.CloudOperationState.Failed(safeMsg)
+            }
+        }
+    }
+
+    suspend fun isAccountTombstoned(uid: String): Result<Boolean> {
+        return try {
+            val snap = deletionTombstoneDoc(uid).get(Source.SERVER).awaitResult()
+            Result.success(snap.exists())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirebaseProvider.handleFirestoreError(e, OperationType.READ, "deletionTombstones/$uid")
+            Result.failure(e)
+        }
+    }
 
     // ---- Profile ----
 
@@ -212,12 +261,79 @@ class CloudUserRepository(private val appContext: Context) {
         }
     }
 
+    suspend fun updatePreferenceFields(uid: String, fields: Map<String, Any>): Result<Unit> {
+        if (fields.isEmpty()) return Result.success(Unit)
+        return try {
+            val payload = fields.toMutableMap().apply {
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
+            prefsDoc(uid).update(payload).awaitResult()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirebaseProvider.handleFirestoreError(e, OperationType.WRITE, "users/$uid/preferences/main")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateConsentAndPreferenceAtomically(
+        uid: String,
+        consentType: String,
+        granted: Boolean,
+        preferenceFields: Map<String, Any>,
+        policyVersion: String = "2.0"
+    ): Result<Unit> {
+        val consentId = "${consentType}_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
+        return try {
+            val batch = db.batch()
+            if (preferenceFields.isNotEmpty()) {
+                val payload = preferenceFields.toMutableMap().apply {
+                    put("updatedAt", FieldValue.serverTimestamp())
+                }
+                batch.update(prefsDoc(uid), payload)
+            }
+            if (consentType == "EXTERNAL_GEMINI_AI") {
+                batch.update(
+                    userDoc(uid),
+                    mapOf(
+                        "aiConsentGranted" to granted,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.set(
+                consentsCol(uid).document(consentId),
+                CloudConsentRecord.toCreateMap(consentType, granted, policyVersion)
+            )
+            batch.commit().awaitResult()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirebaseProvider.handleFirestoreError(e, OperationType.WRITE, "users/$uid/consents_batch")
+            Result.failure(e)
+        }
+    }
+
     // ---- Complete Sanitized Analyses ----
 
-    fun observeAnalyses(uid: String, limit: Long = 100L): Flow<CloudStreamState<List<AnalysisResult>>> =
-        analysesCol(uid)
-            .orderBy("analysisTimestamp", Query.Direction.DESCENDING)
-            .limit(limit)
+    fun observeAnalyses(
+        uid: String,
+        limit: Long = 50L,
+        savedOnly: Boolean = false
+    ): Flow<CloudStreamState<List<AnalysisResult>>> {
+        val baseQuery = if (savedOnly) {
+            analysesCol(uid)
+                .whereEqualTo("saved", true)
+                .orderBy("analysisTimestamp", Query.Direction.DESCENDING)
+                .limit(limit)
+        } else {
+            analysesCol(uid)
+                .orderBy("analysisTimestamp", Query.Direction.DESCENDING)
+                .limit(limit)
+        }
+        return baseQuery
             .snapshots(MetadataChanges.INCLUDE)
             .map { querySnap ->
                 val list = querySnap.documents.mapNotNull { doc ->
@@ -228,19 +344,62 @@ class CloudUserRepository(private val appContext: Context) {
                 } else {
                     CloudSyncStatusBanner.SYNCED
                 }
-                CloudStreamState.Ready(list, banner) as CloudStreamState<List<AnalysisResult>>
+                CloudStreamState.Ready(
+                    data = list,
+                    syncBanner = banner,
+                    lastSnapshot = querySnap.documents.lastOrNull()
+                ) as CloudStreamState<List<AnalysisResult>>
             }
             .catch { error ->
                 if (error is CancellationException) throw error
                 val fsErr = extractFirestoreException(error)
                 FirebaseProvider.handleFirestoreError(error, OperationType.LIST, "users/$uid/analyses")
+                val isDenied = fsErr?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
                 emit(
                     CloudStreamState.Error(
                         message = FirebaseProvider.toUserSafeErrorMessage(error, "Unable to sync analysis history."),
-                        isPermissionDenied = fsErr?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+                        isPermissionDenied = isDenied,
+                        syncBanner = if (isDenied) {
+                            CloudSyncStatusBanner.PERMISSION_DENIED
+                        } else {
+                            CloudSyncStatusBanner.ERROR
+                        }
                     )
                 )
             }
+    }
+
+    suspend fun fetchMoreAnalyses(
+        uid: String,
+        afterSnapshot: DocumentSnapshot,
+        savedOnly: Boolean = false,
+        limit: Long = 50L
+    ): Result<Pair<List<AnalysisResult>, DocumentSnapshot?>> {
+        return try {
+            val baseQuery = if (savedOnly) {
+                analysesCol(uid)
+                    .whereEqualTo("saved", true)
+                    .orderBy("analysisTimestamp", Query.Direction.DESCENDING)
+            } else {
+                analysesCol(uid)
+                    .orderBy("analysisTimestamp", Query.Direction.DESCENDING)
+            }
+            val snap = baseQuery
+                .startAfter(afterSnapshot)
+                .limit(limit)
+                .get(Source.SERVER)
+                .awaitResult()
+            val list = snap.documents.mapNotNull { doc ->
+                CloudAnalysisRecord.fromSnapshot(doc)?.toDomain(isPendingSync = false)
+            }
+            Result.success(list to snap.documents.lastOrNull())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirebaseProvider.handleFirestoreError(e, OperationType.LIST, "users/$uid/analyses/page")
+            Result.failure(e)
+        }
+    }
 
     suspend fun getAnalysisById(uid: String, analysisId: String): Result<AnalysisResult?> {
         return try {
@@ -509,18 +668,39 @@ class CloudUserRepository(private val appContext: Context) {
         title: String,
         category: String,
         rawNotes: String,
-        referenceNumber: String? = null
-    ): Result<Unit> {
-        val docId = UUID.randomUUID().toString()
+        referenceNumber: String? = null,
+        existingReportId: String? = null
+    ): Result<String> {
+        val cleanExisting = existingReportId?.trim()?.takeIf { it.isNotBlank() }
+        val docId = cleanExisting ?: UUID.randomUUID().toString()
         return try {
-            reportsCol(uid).document(docId).set(
-                CloudIncidentReport.toCreateMap(title, category, rawNotes, referenceNumber)
-            ).awaitResult()
-            Result.success(Unit)
+            if (cleanExisting != null) {
+                reportsCol(uid).document(docId).update(
+                    CloudIncidentReport.toUpdateMap(title, category, rawNotes, referenceNumber)
+                ).awaitResult()
+            } else {
+                reportsCol(uid).document(docId).set(
+                    CloudIncidentReport.toCreateMap(title, category, rawNotes, referenceNumber)
+                ).awaitResult()
+            }
+            Result.success(docId)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             FirebaseProvider.handleFirestoreError(e, OperationType.WRITE, "users/$uid/reports/$docId")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteReportDraft(uid: String, reportId: String): Result<Unit> {
+        if (reportId.isBlank()) return Result.success(Unit)
+        return try {
+            reportsCol(uid).document(reportId).delete().awaitResult()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirebaseProvider.handleFirestoreError(e, OperationType.DELETE, "users/$uid/reports/$reportId")
             Result.failure(e)
         }
     }
@@ -557,6 +737,32 @@ class CloudUserRepository(private val appContext: Context) {
             throw e
         } catch (e: Exception) {
             FirebaseProvider.handleFirestoreError(e, OperationType.WRITE, "users/$uid/notifications/$docId")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markNotificationRead(uid: String, notificationId: String): Result<Unit> {
+        if (notificationId.isBlank()) return Result.success(Unit)
+        return try {
+            notificationsCol(uid).document(notificationId).update("read", true).awaitResult()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirebaseProvider.handleFirestoreError(e, OperationType.WRITE, "users/$uid/notifications/$notificationId")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteNotification(uid: String, notificationId: String): Result<Unit> {
+        if (notificationId.isBlank()) return Result.success(Unit)
+        return try {
+            notificationsCol(uid).document(notificationId).delete().awaitResult()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirebaseProvider.handleFirestoreError(e, OperationType.DELETE, "users/$uid/notifications/$notificationId")
             Result.failure(e)
         }
     }
@@ -669,6 +875,16 @@ class CloudUserRepository(private val appContext: Context) {
                 if (!remaining.isEmpty) {
                     return Result.failure(IllegalStateException("Incomplete deletion verified in $path."))
                 }
+            }
+            val tombSnap = deletionTombstoneDoc(uid).get(Source.SERVER).awaitResult()
+            if (!tombSnap.exists()) {
+                deletionTombstoneDoc(uid).set(
+                    mapOf(
+                        "status" to "DELETED",
+                        "schemaVersion" to CURRENT_CLOUD_SCHEMA_VERSION,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                ).awaitResult()
             }
             val rootCheck = userDoc(uid).get(Source.SERVER).awaitResult()
             if (rootCheck.exists()) {

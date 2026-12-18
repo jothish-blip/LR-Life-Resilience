@@ -93,6 +93,15 @@ object LrNotificationHelper {
             wm.cancelUniqueWork(REMINDER_WORK_NAME)
         }
     }
+
+    fun clearAccountNotifications(context: Context) {
+        runCatching {
+            WorkManager.getInstance(context.applicationContext).cancelUniqueWork(REMINDER_WORK_NAME)
+        }
+        runCatching {
+            NotificationManagerCompat.from(context.applicationContext).cancelAll()
+        }
+    }
 }
 
 class SafetyReminderWorker(
